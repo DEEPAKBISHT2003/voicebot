@@ -904,19 +904,25 @@ def get_recording(session_id: str):
 @router.get("/interviews/{session_id}/resume")
 def get_resume(session_id: str):
     directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, session_id)
+    docx_path = os.path.join(directory, "resume.docx")
     pdf_path = os.path.join(directory, "resume.pdf")
     txt_path = os.path.join(directory, "resume.txt")
     
-    if os.path.exists(pdf_path):
+    if os.path.exists(docx_path):
+        return FileResponse(docx_path, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", filename="resume.docx")
+    elif os.path.exists(pdf_path):
         return FileResponse(pdf_path, media_type="application/pdf", filename="resume.pdf")
     elif os.path.exists(txt_path):
         return FileResponse(txt_path, media_type="text/plain", filename="resume.txt")
 
     # Fallback to Copilot resume storage: interviews/copilots/{session_id}/...
     copilot_directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, "copilots", session_id)
+    copilot_docx = os.path.join(copilot_directory, "resume.docx")
     copilot_pdf = os.path.join(copilot_directory, "resume.pdf")
     copilot_txt = os.path.join(copilot_directory, "resume.txt")
-    if os.path.exists(copilot_pdf):
+    if os.path.exists(copilot_docx):
+        return FileResponse(copilot_docx, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", filename="resume.docx")
+    elif os.path.exists(copilot_pdf):
         return FileResponse(copilot_pdf, media_type="application/pdf", filename="resume.pdf")
     elif os.path.exists(copilot_txt):
         return FileResponse(copilot_txt, media_type="text/plain", filename="resume.txt")

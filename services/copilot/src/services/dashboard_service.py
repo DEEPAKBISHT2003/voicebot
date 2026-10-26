@@ -82,7 +82,9 @@ def parse_date_range(
     # 2. Handle Presets
     effective_preset = (preset or "last_7_days").strip().lower()
 
-    if effective_preset == "today":
+    if effective_preset in ("all", "all_time"):
+        return (None, None, "all_time", resolved_tz_name)
+    elif effective_preset == "today":
         start_dt = datetime.datetime.combine(today_d, dt_time.min, tzinfo=tz)
         end_dt = datetime.datetime.combine(today_d + timedelta(days=1), dt_time.min, tzinfo=tz)
     elif effective_preset == "yesterday":
@@ -330,16 +332,24 @@ class CopilotDashboardUsageService:
         total_prompt_tokens = 0
         total_completion_tokens = 0
         total_tokens = 0
+        total_cache_hit_tokens = 0
+        total_cache_miss_tokens = 0
         total_cost_dec = Decimal("0.000000")
         deepseek_cost_dec = Decimal("0.000000")
         total_llm_calls = len(all_records)
         deepseek_llm_calls = 0
+        deepseek_prompt_tokens = 0
+        deepseek_completion_tokens = 0
+        deepseek_cache_hit_tokens = 0
+        deepseek_cache_miss_tokens = 0
 
         # Stage level map
         stage_map: Dict[str, Dict[str, Any]] = {}
         sessions_with_usage_set = set()
 
         for rec in all_records:
+            hit_tok = int(rec.cache_hit_tokens or 0)
+            miss_tok = int(rec.cache_miss_tokens or 0)
             p_tok = int(rec.prompt_tokens or 0)
             c_tok = int(rec.completion_tokens or 0)
             t_tok = int(rec.total_tokens or 0)
@@ -349,6 +359,8 @@ class CopilotDashboardUsageService:
             total_prompt_tokens += p_tok
             total_completion_tokens += c_tok
             total_tokens += t_tok
+            total_cache_hit_tokens += hit_tok
+            total_cache_miss_tokens += miss_tok
             total_cost_dec += cost_d
 
             # DeepSeek attribution
@@ -356,6 +368,10 @@ class CopilotDashboardUsageService:
             if is_deepseek:
                 deepseek_cost_dec += cost_d
                 deepseek_llm_calls += 1
+                deepseek_prompt_tokens += p_tok
+                deepseek_completion_tokens += c_tok
+                deepseek_cache_hit_tokens += hit_tok
+                deepseek_cache_miss_tokens += miss_tok
 
             if rec.session_id:
                 sessions_with_usage_set.add(str(rec.session_id))
@@ -419,8 +435,14 @@ class CopilotDashboardUsageService:
             "total_tokens": total_tokens,
             "prompt_tokens": total_prompt_tokens,
             "completion_tokens": total_completion_tokens,
+            "cache_hit_tokens": total_cache_hit_tokens,
+            "cache_miss_tokens": total_cache_miss_tokens,
             "total_llm_calls": total_llm_calls,
             "deepseek_llm_calls": deepseek_llm_calls,
+            "deepseek_prompt_tokens": deepseek_prompt_tokens,
+            "deepseek_completion_tokens": deepseek_completion_tokens,
+            "deepseek_cache_hit_tokens": deepseek_cache_hit_tokens,
+            "deepseek_cache_miss_tokens": deepseek_cache_miss_tokens,
             "total_meeting_duration_seconds": total_meeting_seconds,
             "total_meeting_duration_minutes": total_meeting_minutes,
             "total_sessions": total_sessions,
@@ -430,7 +452,9 @@ class CopilotDashboardUsageService:
             "end_date": end_utc.isoformat() if end_utc else None,
             "applied_preset": applied_preset,
             "timezone": tz_name,
-            "cost_accounting_status": "authoritative",
+            "cost_accounting_status": "application_estimated",
+            "provider_billing_model": Settings.DEEPSEEK_MODEL,
+            "provider_usage_api_available": False,
         }
 
     async def get_session_usage_list(
@@ -450,21 +474,25 @@ class CopilotDashboardUsageService:
         if limit < 1 or limit > 100:
             raise ValueError("Limit must be between 1 and 100")
 
-        start_utc = None
-        end_utc = None
-        if start_date or end_date or preset:
-            start_utc, end_utc, _, _ = parse_date_range(
-                start_date=start_date,
-                end_date=end_date,
-                preset=preset,
-                timezone_str=timezone_str
-            )
+        start_utc, end_utc, applied_preset, tz_name = parse_date_range(
+            start_date=start_date,
+            end_date=end_date,
+            preset=preset,
+            timezone_str=timezone_str
+        )
 
         sess_query = CopilotSessionModel.all()
         if start_utc and end_utc:
+            active_usage_session_ids = await CopilotLLMUsageRecordModel.filter(
+                created_at__gte=start_utc,
+                created_at__lt=end_utc,
+                session_id__isnull=False
+            ).distinct().values_list("session_id", flat=True)
+
             sess_query = sess_query.filter(
                 (Q(meeting_started_at__gte=start_utc) & Q(meeting_started_at__lt=end_utc))
                 | (Q(meeting_started_at__isnull=True) & Q(timestamp__gte=start_utc) & Q(timestamp__lt=end_utc))
+                | Q(session_id__in=active_usage_session_ids)
             )
 
         total_sessions = await sess_query.count()
@@ -490,8 +518,13 @@ class CopilotDashboardUsageService:
 
         session_ids = [s.session_id for s in sessions]
 
-        # Batch fetch usage records for this page of sessions
-        records = await CopilotLLMUsageRecordModel.filter(session_id__in=session_ids).all()
+        # Batch fetch usage records for this page of sessions (filtered to the date window)
+        rec_query = CopilotLLMUsageRecordModel.filter(session_id__in=session_ids)
+        if start_utc:
+            rec_query = rec_query.filter(created_at__gte=start_utc)
+        if end_utc:
+            rec_query = rec_query.filter(created_at__lt=end_utc)
+        records = await rec_query.all()
         session_usage_map: Dict[str, Dict[str, Any]] = {}
         for r in records:
             sid_str = str(r.session_id)
@@ -543,6 +576,11 @@ class CopilotDashboardUsageService:
             "limit": limit,
             "total": total_sessions,
             "total_pages": total_pages,
+            "start_date": start_utc.isoformat() if start_utc else None,
+            "end_date": end_utc.isoformat() if end_utc else None,
+            "applied_preset": applied_preset,
+            "timezone": tz_name,
+            "cost_accounting_status": "application_estimated",
         }
 
     async def get_session_usage_detail(self, session_id: Union[str, uuid.UUID]) -> Optional[Dict[str, Any]]:

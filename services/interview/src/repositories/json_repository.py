@@ -36,7 +36,7 @@ class JSONFileInterviewRepository(IInterviewRepository):
             try:
                 import base64
                 file_bytes = base64.b64decode(resume_base64)
-                target_name = "resume.pdf" if resume_filename.lower().endswith(".pdf") else "resume.txt"
+                target_name = "resume.docx" if resume_filename.lower().endswith(".docx") else ("resume.pdf" if resume_filename.lower().endswith(".pdf") else "resume.txt")
                 with open(os.path.join(session_dir, target_name), "wb") as f:
                     f.write(file_bytes)
             except Exception as e:

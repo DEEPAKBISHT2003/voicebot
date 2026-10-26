@@ -24,6 +24,7 @@ import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } f
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
 import { stopCopilot, serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
+import { useAuth } from '../../context/AuthContext';
 
 export const getSpeakerDisplayName = (
   rawSpeaker?: string,
@@ -53,6 +54,8 @@ export const getSpeakerDisplayName = (
 export const CopilotSession: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const storageKey = `active_copilot_session_${user?.id || 'default'}`;
 
   const {
     status,
@@ -143,6 +146,9 @@ export const CopilotSession: React.FC = () => {
         }
 
         if (hasReport) {
+          try {
+            localStorage.removeItem(storageKey);
+          } catch {}
           setIsCompletedSession(true);
           setIsSimulationFinished(true);
           setIsGeneratingReport(false);
@@ -154,9 +160,15 @@ export const CopilotSession: React.FC = () => {
           // Disconnected from call, but report is still compiling in background
           setIsCompletedSession(false);
         } else if (active === false) {
+          try {
+            localStorage.removeItem(storageKey);
+          } catch {}
           setIsCompletedSession(true);
           stopConnection();
         } else {
+          try {
+            localStorage.setItem(storageKey, id);
+          } catch {}
           setIsCompletedSession(false);
           startConnection();
         }
@@ -402,6 +414,9 @@ export const CopilotSession: React.FC = () => {
 
   const handleEndSession = async () => {
     stopConnection();
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {}
     if (id) {
       try {
         await stopCopilot(id);

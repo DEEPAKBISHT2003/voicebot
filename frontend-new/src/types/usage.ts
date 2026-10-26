@@ -38,10 +38,17 @@ export interface UsageSummary {
   total_tokens: number;
   prompt_tokens: number;
   completion_tokens: number;
+  cache_hit_tokens?: number;
+  cache_miss_tokens?: number;
   total_cost_usd: number;
   balance_consumed_usd?: number;
   total_llm_calls: number;
   deepseek_llm_calls?: number;
+  deepseek_prompt_tokens?: number;
+  deepseek_completion_tokens?: number;
+  deepseek_cache_hit_tokens?: number;
+  deepseek_cache_miss_tokens?: number;
+  unattributed_cost_usd?: number;
   total_meeting_duration_seconds: number;
   total_meeting_duration_minutes: number;
   total_sessions: number;
@@ -52,6 +59,8 @@ export interface UsageSummary {
   applied_preset?: string | null;
   timezone?: string | null;
   cost_accounting_status?: string | null;
+  provider_billing_model?: string | null;
+  provider_usage_api_available?: boolean;
 }
 
 export interface UsageSessionItem {

@@ -76,6 +76,19 @@ export const serviceOffCopilot = async (sessionId: string): Promise<{ status: st
   return res.data;
 };
 
+export interface ActiveCopilotSessionResponse {
+  has_active_session: boolean;
+  session_id: string | null;
+  candidate_name?: string | null;
+  interviewer?: string | null;
+  timestamp?: string | null;
+}
+
+export const getActiveCopilotSession = async (): Promise<ActiveCopilotSessionResponse> => {
+  const res = await copilotApi.get<ActiveCopilotSessionResponse>('/copilot/active');
+  return res.data;
+};
+
 export const getCopilotStatus = async (sessionId: string): Promise<CopilotStatusResponse> => {
   const res = await copilotApi.get<CopilotStatusResponse>(`/copilot/${sessionId}/status`);
   return res.data;
