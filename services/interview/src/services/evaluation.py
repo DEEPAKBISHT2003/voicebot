@@ -1,4 +1,7 @@
 import json
+import time
+import uuid
+from typing import Optional, Union
 from openai import AsyncOpenAI
 from loguru import logger
 from services.interview.src.core.config import Settings
@@ -31,10 +34,13 @@ class CandidateEvaluationService:
         candidate_response: str, 
         jd: str = "", 
         resume: str = "", 
-        question: str = ""
+        question: str = "",
+        session_id: Optional[Union[str, uuid.UUID]] = None,
+        stage: str = "candidate_evaluation",
+        call_identifier: Optional[str] = None,
     ) -> dict:
         """
-        Submits candidate response to Groq LLM for multi-dimension rating and comments.
+        Submits candidate response to LLM for multi-dimension rating and comments.
         Returns a structured evaluation report.
         """
         if not candidate_response or not candidate_response.strip():
@@ -69,6 +75,7 @@ Evaluate the candidate's response and output a structured JSON object with the f
 You must output ONLY valid JSON matching this schema. Do not output markdown code blocks or additional text.
 """
         try:
+            t0 = time.monotonic()
             chat_completion = await self.client.chat.completions.create(
                 messages=[
                     {"role": "user", "content": prompt}
@@ -76,6 +83,33 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
                 model=self.model,
                 response_format={"type": "json_object"}
             )
+            duration_ms = int((time.monotonic() - t0) * 1000)
+
+            actual_model = getattr(chat_completion, "model", None) or self.model
+            usage = getattr(chat_completion, "usage", None)
+
+            if session_id:
+                if usage is not None:
+                    try:
+                        from services.copilot.src.services.usage_service import usage_service
+                        await usage_service.record_llm_usage(
+                            session_id=session_id,
+                            stage=stage,
+                            model=actual_model,
+                            usage=usage,
+                            duration_ms=duration_ms,
+                            call_identifier=call_identifier,
+                        )
+                    except Exception as usage_err:
+                        logger.warning(
+                            f"[CandidateEvaluationService] Failed to record usage telemetry for session {session_id}: {usage_err}"
+                        )
+                else:
+                    logger.warning(
+                        f"[CandidateEvaluationService] Provider returned no usage metadata for session {session_id} "
+                        f"(model={actual_model}, stage={stage}). Usage record skipped without fabricated tokens."
+                    )
+
             response_text = chat_completion.choices[0].message.content
             return clean_json_loads(response_text)
         except Exception as e:
@@ -98,3 +132,6 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
             "missing_concepts": [],
             "knowledge_gaps": []
         }
+
+# Alias for compatibility with audit documentation and naming conventions
+CandidateResponseEvaluator = CandidateEvaluationService

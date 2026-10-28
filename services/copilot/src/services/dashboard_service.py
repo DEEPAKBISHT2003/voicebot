@@ -336,12 +336,19 @@ class CopilotDashboardUsageService:
         total_cache_miss_tokens = 0
         total_cost_dec = Decimal("0.000000")
         deepseek_cost_dec = Decimal("0.000000")
+        groq_cost_dec = Decimal("0.000000")
+        other_cost_dec = Decimal("0.000000")
         total_llm_calls = len(all_records)
         deepseek_llm_calls = 0
+        groq_llm_calls = 0
+        other_llm_calls = 0
         deepseek_prompt_tokens = 0
         deepseek_completion_tokens = 0
         deepseek_cache_hit_tokens = 0
         deepseek_cache_miss_tokens = 0
+        groq_prompt_tokens = 0
+        groq_completion_tokens = 0
+        groq_total_tokens = 0
 
         # Stage level map
         stage_map: Dict[str, Dict[str, Any]] = {}
@@ -363,8 +370,11 @@ class CopilotDashboardUsageService:
             total_cache_miss_tokens += miss_tok
             total_cost_dec += cost_d
 
-            # DeepSeek attribution
-            is_deepseek = bool(rec.model and str(rec.model).lower().startswith("deepseek"))
+            # Model & Provider Attribution
+            model_name = str(rec.model or "").strip().lower()
+            is_deepseek = model_name.startswith("deepseek")
+            is_groq = model_name.startswith("llama") or "groq" in model_name
+
             if is_deepseek:
                 deepseek_cost_dec += cost_d
                 deepseek_llm_calls += 1
@@ -372,6 +382,15 @@ class CopilotDashboardUsageService:
                 deepseek_completion_tokens += c_tok
                 deepseek_cache_hit_tokens += hit_tok
                 deepseek_cache_miss_tokens += miss_tok
+            elif is_groq:
+                groq_cost_dec += cost_d
+                groq_llm_calls += 1
+                groq_prompt_tokens += p_tok
+                groq_completion_tokens += c_tok
+                groq_total_tokens += t_tok
+            else:
+                other_cost_dec += cost_d
+                other_llm_calls += 1
 
             if rec.session_id:
                 sessions_with_usage_set.add(str(rec.session_id))
@@ -415,6 +434,7 @@ class CopilotDashboardUsageService:
             sess_query = sess_query.filter(
                 (Q(meeting_started_at__gte=start_utc) & Q(meeting_started_at__lt=end_utc))
                 | (Q(meeting_started_at__isnull=True) & Q(timestamp__gte=start_utc) & Q(timestamp__lt=end_utc))
+                | Q(session_id__in=sessions_with_usage_set)
             )
         all_sessions = await sess_query
         total_sessions = len(all_sessions)
@@ -430,8 +450,11 @@ class CopilotDashboardUsageService:
         total_meeting_minutes = round(total_meeting_seconds / 60.0, 1)
 
         return {
-            "balance_consumed_usd": float(round(deepseek_cost_dec, 6)),
             "total_cost_usd": float(round(total_cost_dec, 6)),
+            "balance_consumed_usd": float(round(deepseek_cost_dec, 6)),
+            "deepseek_cost_usd": float(round(deepseek_cost_dec, 6)),
+            "groq_cost_usd": float(round(groq_cost_dec, 6)),
+            "other_cost_usd": float(round(other_cost_dec, 6)),
             "total_tokens": total_tokens,
             "prompt_tokens": total_prompt_tokens,
             "completion_tokens": total_completion_tokens,
@@ -439,10 +462,15 @@ class CopilotDashboardUsageService:
             "cache_miss_tokens": total_cache_miss_tokens,
             "total_llm_calls": total_llm_calls,
             "deepseek_llm_calls": deepseek_llm_calls,
+            "groq_llm_calls": groq_llm_calls,
+            "other_llm_calls": other_llm_calls,
             "deepseek_prompt_tokens": deepseek_prompt_tokens,
             "deepseek_completion_tokens": deepseek_completion_tokens,
             "deepseek_cache_hit_tokens": deepseek_cache_hit_tokens,
             "deepseek_cache_miss_tokens": deepseek_cache_miss_tokens,
+            "groq_prompt_tokens": groq_prompt_tokens,
+            "groq_completion_tokens": groq_completion_tokens,
+            "groq_total_tokens": groq_total_tokens,
             "total_meeting_duration_seconds": total_meeting_seconds,
             "total_meeting_duration_minutes": total_meeting_minutes,
             "total_sessions": total_sessions,
@@ -518,43 +546,69 @@ class CopilotDashboardUsageService:
 
         session_ids = [s.session_id for s in sessions]
 
-        # Batch fetch usage records for this page of sessions (filtered to the date window)
-        rec_query = CopilotLLMUsageRecordModel.filter(session_id__in=session_ids)
-        if start_utc:
-            rec_query = rec_query.filter(created_at__gte=start_utc)
-        if end_utc:
-            rec_query = rec_query.filter(created_at__lt=end_utc)
-        records = await rec_query.all()
+        # Batch fetch all lifetime usage records for this page of sessions (unfiltered by date)
+        # to ensure the meeting's true lifetime cost is preserved.
+        records = await CopilotLLMUsageRecordModel.filter(session_id__in=session_ids).all()
+
         session_usage_map: Dict[str, Dict[str, Any]] = {}
         for r in records:
             sid_str = str(r.session_id)
             if sid_str not in session_usage_map:
                 session_usage_map[sid_str] = {
-                    "total_tokens": 0,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "cost_dec": Decimal("0.000000"),
-                    "llm_call_count": 0,
+                    "lifetime_tokens": 0,
+                    "lifetime_prompt_tokens": 0,
+                    "lifetime_completion_tokens": 0,
+                    "lifetime_cost_dec": Decimal("0.000000"),
+                    "lifetime_calls": 0,
+                    "period_tokens": 0,
+                    "period_cost_dec": Decimal("0.000000"),
+                    "period_calls": 0,
                 }
-            session_usage_map[sid_str]["total_tokens"] += int(r.total_tokens or 0)
-            session_usage_map[sid_str]["prompt_tokens"] += int(r.prompt_tokens or 0)
-            session_usage_map[sid_str]["completion_tokens"] += int(r.completion_tokens or 0)
-            session_usage_map[sid_str]["cost_dec"] += Decimal(str(r.cost_usd or 0))
-            session_usage_map[sid_str]["llm_call_count"] += 1
+
+            c_dec = Decimal(str(r.cost_usd or 0))
+            t_tok = int(r.total_tokens or 0)
+            p_tok = int(r.prompt_tokens or 0)
+            comp_tok = int(r.completion_tokens or 0)
+
+            # Accumulate lifetime metrics for this session
+            session_usage_map[sid_str]["lifetime_tokens"] += t_tok
+            session_usage_map[sid_str]["lifetime_prompt_tokens"] += p_tok
+            session_usage_map[sid_str]["lifetime_completion_tokens"] += comp_tok
+            session_usage_map[sid_str]["lifetime_cost_dec"] += c_dec
+            session_usage_map[sid_str]["lifetime_calls"] += 1
+
+            # Accumulate period-specific metrics if record falls within selected window
+            in_period = True
+            rec_created = getattr(r, "created_at", None)
+            if start_utc and isinstance(rec_created, datetime.datetime):
+                in_period = in_period and (rec_created >= start_utc)
+            if end_utc and isinstance(rec_created, datetime.datetime):
+                in_period = in_period and (rec_created < end_utc)
+
+            if in_period:
+                session_usage_map[sid_str]["period_tokens"] += t_tok
+                session_usage_map[sid_str]["period_cost_dec"] += c_dec
+                session_usage_map[sid_str]["period_calls"] += 1
 
         items = []
         for s in sessions:
             sid_str = str(s.session_id)
             usage_data = session_usage_map.get(sid_str, {
-                "total_tokens": 0,
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "cost_dec": Decimal("0.000000"),
-                "llm_call_count": 0,
+                "lifetime_tokens": 0,
+                "lifetime_prompt_tokens": 0,
+                "lifetime_completion_tokens": 0,
+                "lifetime_cost_dec": Decimal("0.000000"),
+                "lifetime_calls": 0,
+                "period_tokens": 0,
+                "period_cost_dec": Decimal("0.000000"),
+                "period_calls": 0,
             })
 
             dur_sec = s.meeting_duration_seconds
             dur_min = round(dur_sec / 60.0, 1) if dur_sec is not None else None
+
+            lifetime_cost = float(round(usage_data["lifetime_cost_dec"], 6))
+            period_cost = float(round(usage_data["period_cost_dec"], 6))
 
             items.append({
                 "session_id": sid_str,
@@ -563,11 +617,15 @@ class CopilotDashboardUsageService:
                 "meeting_ended_at": s.meeting_ended_at.isoformat() if s.meeting_ended_at else None,
                 "meeting_duration_seconds": dur_sec,
                 "meeting_duration_minutes": dur_min,
-                "total_tokens": usage_data["total_tokens"],
-                "prompt_tokens": usage_data["prompt_tokens"],
-                "completion_tokens": usage_data["completion_tokens"],
-                "total_cost_usd": float(round(usage_data["cost_dec"], 6)),
-                "llm_call_count": usage_data["llm_call_count"],
+                "total_tokens": usage_data["lifetime_tokens"],
+                "prompt_tokens": usage_data["lifetime_prompt_tokens"],
+                "completion_tokens": usage_data["lifetime_completion_tokens"],
+                "total_meeting_cost_usd": lifetime_cost,
+                "total_cost_usd": lifetime_cost,
+                "period_cost_usd": period_cost,
+                "period_tokens": usage_data["period_tokens"],
+                "period_llm_call_count": usage_data["period_calls"],
+                "llm_call_count": usage_data["lifetime_calls"],
             })
 
         return {
@@ -681,6 +739,7 @@ class CopilotDashboardUsageService:
             "total_tokens": total_tokens,
             "prompt_tokens": total_prompt_tokens,
             "completion_tokens": total_completion_tokens,
+            "total_meeting_cost_usd": float(round(total_cost_dec, 6)),
             "total_cost_usd": float(round(total_cost_dec, 6)),
             "llm_call_count": len(records),
             "stage_breakdown": stage_breakdown,

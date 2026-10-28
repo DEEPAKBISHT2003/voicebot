@@ -202,7 +202,11 @@ export const UsageDashboard: React.FC = () => {
   const formatCost = (val: number | null | undefined): string => {
     if (val === null || val === undefined) return '$0.00';
     const num = Number(val);
-    if (num > 0 && num < 0.01) {
+    if (isNaN(num) || num <= 0) return '$0.00';
+    if (num < 0.0001) {
+      return `$${num.toFixed(6)}`;
+    }
+    if (num < 0.01) {
       return `$${num.toFixed(4)}`;
     }
     return `$${num.toFixed(2)}`;
@@ -423,8 +427,8 @@ export const UsageDashboard: React.FC = () => {
         )}
       </div>
 
-      {/* Top KPI Metrics Cards (3-card Grid: DeepSeek Balance, Balance Consumed, Meeting Time) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Top KPI Metrics Cards (4-card Grid: Live Balance, Total Consumption, DeepSeek Consumption, Meeting Time) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: DeepSeek Balance (Live Provider Balance) */}
         <Card className="flex flex-col justify-between p-4 bg-white border border-border-gray shadow-xs">
           <div className="flex items-center justify-between text-muted-gray mb-2">
@@ -453,10 +457,10 @@ export const UsageDashboard: React.FC = () => {
           )}
         </Card>
 
-        {/* Card 2: Estimated Consumption (Application-Estimated from Token Telemetry) */}
+        {/* Card 2: Total Estimated LLM Consumption (All Tracked Providers) */}
         <Card className="flex flex-col justify-between p-4 bg-white border border-border-gray shadow-xs">
           <div className="flex items-center justify-between text-muted-gray mb-2">
-            <span className="text-xs font-semibold uppercase tracking-wider">Estimated Consumption</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">Total LLM Consumption</span>
             <DollarSign className="h-4 w-4 text-emerald-600" />
           </div>
           {isLoadingSummary ? (
@@ -466,14 +470,47 @@ export const UsageDashboard: React.FC = () => {
           ) : (
             <div>
               <div className="text-2xl font-bold text-emerald-700">
-                {formatCost(summaryData?.balance_consumed_usd ?? summaryData?.total_cost_usd)}
+                {formatCost(summaryData?.total_cost_usd)}
               </div>
               <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                 <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-emerald-700 bg-emerald-50 border-emerald-200">
-                  App Estimated
+                  All Providers
                 </Badge>
                 <span className="text-[11px] text-muted-gray">
-                  {formatTokens(summaryData?.total_tokens)} tokens ({summaryData?.deepseek_llm_calls ?? summaryData?.total_llm_calls ?? 0} calls)
+                  {formatTokens(summaryData?.total_tokens)} tokens ({summaryData?.total_llm_calls ?? 0} calls)
+                </span>
+              </div>
+              <div className="mt-2 pt-2 border-t border-border-gray/50 text-[10px] text-muted-gray flex flex-wrap gap-x-2">
+                <span>DeepSeek: <strong className="text-primary font-mono">{formatCost(summaryData?.deepseek_cost_usd ?? summaryData?.balance_consumed_usd ?? 0)}</strong></span>
+                {(summaryData?.groq_cost_usd ?? 0) > 0 && (
+                  <span>Groq: <strong className="text-primary font-mono">{formatCost(summaryData?.groq_cost_usd)}</strong></span>
+                )}
+              </div>
+            </div>
+          )}
+        </Card>
+
+        {/* Card 3: DeepSeek Consumption (Provider-Specific Breakdown) */}
+        <Card className="flex flex-col justify-between p-4 bg-white border border-border-gray shadow-xs">
+          <div className="flex items-center justify-between text-muted-gray mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider">DeepSeek Consumption</span>
+            <DollarSign className="h-4 w-4 text-sky-600" />
+          </div>
+          {isLoadingSummary ? (
+            <Skeleton className="h-7 w-24 my-1" />
+          ) : isErrorSummary ? (
+            <div className="text-sm text-red-600">Error calculating DeepSeek usage</div>
+          ) : (
+            <div>
+              <div className="text-2xl font-bold text-sky-800">
+                {formatCost(summaryData?.deepseek_cost_usd ?? summaryData?.balance_consumed_usd)}
+              </div>
+              <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-sky-700 bg-sky-50 border-sky-200">
+                  DeepSeek Only
+                </Badge>
+                <span className="text-[11px] text-muted-gray">
+                  {summaryData?.deepseek_llm_calls ?? 0} calls
                 </span>
               </div>
               {(summaryData?.deepseek_cache_hit_tokens !== undefined || summaryData?.deepseek_cache_miss_tokens !== undefined) && (
@@ -487,7 +524,7 @@ export const UsageDashboard: React.FC = () => {
           )}
         </Card>
 
-        {/* Card 3: Total Meeting Time */}
+        {/* Card 4: Total Meeting Time */}
         <Card className="flex flex-col justify-between p-4 bg-white border border-border-gray shadow-xs">
           <div className="flex items-center justify-between text-muted-gray mb-2">
             <span className="text-xs font-semibold uppercase tracking-wider">Total Meeting Time</span>
@@ -515,11 +552,11 @@ export const UsageDashboard: React.FC = () => {
         <div className="flex items-start gap-2.5">
           <Info className="h-4 w-4 text-sky-600 shrink-0 mt-0.5" />
           <div>
-            <span className="font-semibold text-sky-900">DeepSeek Billing Reconciliation Note:</span>{' '}
+            <span className="font-semibold text-sky-900">LLM Usage & Billing Reconciliation Note:</span>{' '}
             <span className="text-sky-800">
-              DeepSeek does not provide an automated API endpoint for historical itemized bills.
+              <strong>Total LLM Consumption</strong> reflects all-provider estimated costs across recorded sessions.
+              <strong> DeepSeek Consumption</strong> isolates spending on DeepSeek models using tiered rate cards ($0.003–$1.20/1M tokens).
               <strong> Live Balance</strong> reflects remaining account credit (${balanceData?.balance?.toFixed(2) ?? '0.00'}) directly from DeepSeek.
-              <strong> Estimated Consumption</strong> is calculated locally from actual token telemetry using official DeepSeek tiered rate cards ($0.003–$1.20/1M tokens).
               Switch to <strong>UTC</strong> above to reconcile directly with DeepSeek's official web console day boundaries.
             </span>
           </div>
@@ -568,7 +605,7 @@ export const UsageDashboard: React.FC = () => {
                   <th className="py-3 px-4">Meeting Duration</th>
                   <th className="py-3 px-4">Tokens</th>
                   <th className="py-3 px-4">LLM Calls</th>
-                  <th className="py-3 px-4">Total Cost</th>
+                  <th className="py-3 px-4">Total Meeting Cost</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -618,9 +655,14 @@ export const UsageDashboard: React.FC = () => {
                       {session.llm_call_count}
                     </td>
 
-                    {/* Cost */}
+                    {/* Total Meeting Cost */}
                     <td className="py-3.5 px-4 font-semibold text-primary text-xs">
-                      {formatCost(session.total_cost_usd)}
+                      <div>{formatCost(session.total_meeting_cost_usd ?? session.total_cost_usd)}</div>
+                      {session.period_cost_usd !== undefined && session.period_cost_usd !== (session.total_meeting_cost_usd ?? session.total_cost_usd) && (
+                        <div className="text-[10px] text-muted-gray font-normal" title="Consumption during selected date range">
+                          Period: {formatCost(session.period_cost_usd)}
+                        </div>
+                      )}
                     </td>
 
                     {/* Actions */}
@@ -704,8 +746,8 @@ export const UsageDashboard: React.FC = () => {
                   <div className="font-mono text-xs text-primary font-bold">{sessionDetailData.session_id}</div>
                 </div>
                 <div className="text-right">
-                  <span className="text-[11px] text-muted-gray uppercase font-semibold">Total Session Cost</span>
-                  <div className="text-lg font-bold text-emerald-600">{formatCost(sessionDetailData.total_cost_usd)}</div>
+                  <span className="text-[11px] text-muted-gray uppercase font-semibold">Total Meeting Cost</span>
+                  <div className="text-lg font-bold text-emerald-600">{formatCost(sessionDetailData.total_meeting_cost_usd ?? sessionDetailData.total_cost_usd)}</div>
                 </div>
               </div>
 

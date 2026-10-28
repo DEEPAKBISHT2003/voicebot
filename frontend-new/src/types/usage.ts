@@ -42,12 +42,20 @@ export interface UsageSummary {
   cache_miss_tokens?: number;
   total_cost_usd: number;
   balance_consumed_usd?: number;
+  deepseek_cost_usd?: number;
+  groq_cost_usd?: number;
+  other_cost_usd?: number;
   total_llm_calls: number;
   deepseek_llm_calls?: number;
+  groq_llm_calls?: number;
+  other_llm_calls?: number;
   deepseek_prompt_tokens?: number;
   deepseek_completion_tokens?: number;
   deepseek_cache_hit_tokens?: number;
   deepseek_cache_miss_tokens?: number;
+  groq_prompt_tokens?: number;
+  groq_completion_tokens?: number;
+  groq_total_tokens?: number;
   unattributed_cost_usd?: number;
   total_meeting_duration_seconds: number;
   total_meeting_duration_minutes: number;
@@ -74,6 +82,10 @@ export interface UsageSessionItem {
   prompt_tokens: number;
   completion_tokens: number;
   total_cost_usd: number;
+  total_meeting_cost_usd?: number;
+  period_cost_usd?: number;
+  period_tokens?: number;
+  period_llm_call_count?: number;
   llm_call_count: number;
 }
 
@@ -110,6 +122,7 @@ export interface UsageSessionDetail {
   total_tokens: number;
   prompt_tokens: number;
   completion_tokens: number;
+  total_meeting_cost_usd?: number;
   total_cost_usd: number;
   llm_call_count: number;
   stage_breakdown: StageUsage[];

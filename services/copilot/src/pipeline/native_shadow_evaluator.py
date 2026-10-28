@@ -223,16 +223,25 @@ class NativeShadowEvaluationAdapter:
                 candidate_response=candidate_text,
                 jd=self.jd,
                 resume=self.resume,
-                question=question
+                question=question,
+                session_id=self.session_id,
             ),
             self.copilot_assistant.generate_assistance(
                 transcript=self.shadow_transcript,
                 jd=self.jd,
                 resume=self.resume,
-                custom_prompt=self.custom_prompt
+                custom_prompt=self.custom_prompt,
+                session_id=self.session_id,
             )
         ]
         return await asyncio.gather(*tasks, return_exceptions=True)
+
+    # Compatible alias matching technical audit reference
+    _evaluate_and_assist_async = _run_evaluation_pipeline
+
+
+# Compatible class alias matching technical audit reference
+NativeShadowEvaluator = NativeShadowEvaluationAdapter
 
 
 def compare_shadow_with_deepgram(
