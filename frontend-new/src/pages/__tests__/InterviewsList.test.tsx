@@ -74,6 +74,7 @@ describe('InterviewsList Component - Live Status & Actions Restriction', () => {
     // 3. Ensure View and Results buttons are NOT rendered
     expect(screen.queryByRole('button', { name: /view/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /results/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /resume/i })).toBeNull();
   });
 
   it('displays "No Transcript" badge and renders View & Results buttons when interview is ended without transcript', async () => {

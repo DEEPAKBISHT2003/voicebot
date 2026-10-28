@@ -8,6 +8,7 @@ export interface ResumeUploadProps {
   disabled?: boolean;
   label?: string;
   helperText?: string;
+  required?: boolean;
 }
 
 /**
@@ -19,7 +20,8 @@ export const ResumeUpload: React.FC<ResumeUploadProps> = ({
   onFileSelect,
   disabled = false,
   label = 'Resume File',
-  helperText = 'Supports PDF, TXT up to 10MB',
+  helperText = 'Supports PDF, DOCX, TXT up to 10MB',
+  required = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -45,7 +47,10 @@ export const ResumeUpload: React.FC<ResumeUploadProps> = ({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-xs font-semibold text-primary">{label}</span>
+      <span className="text-xs font-semibold text-primary">
+        {label}
+        {required && <span className="text-red-500 ml-0.5">*</span>}
+      </span>
       <div
         onDrop={handleDrop}
         onDragOver={handleDragOver}
@@ -61,7 +66,7 @@ export const ResumeUpload: React.FC<ResumeUploadProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".txt,.pdf"
+          accept=".txt,.pdf,.docx,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           className="hidden"
           onChange={handleFileChange}
           disabled={disabled || isParsing}
@@ -82,7 +87,7 @@ export const ResumeUpload: React.FC<ResumeUploadProps> = ({
               </div>
             ) : (
               <div className="text-center">
-                <p className="text-sm text-primary font-medium">Click or drag PDF or TXT to upload</p>
+                <p className="text-sm text-primary font-medium">Click or drag PDF, DOCX, or TXT to upload</p>
                 <p className="text-xs text-muted-gray mt-1">{helperText}</p>
               </div>
             )}

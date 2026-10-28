@@ -13,6 +13,7 @@ import {
   Check,
   Calendar,
   RotateCcw,
+  Info,
 } from 'lucide-react';
 import {
   getUsageBalance,
@@ -41,6 +42,7 @@ export type DatePreset =
   | 'last_7_days'
   | 'last_30_days'
   | 'this_month'
+  | 'all_time'
   | 'custom';
 
 export const UsageDashboard: React.FC = () => {
@@ -56,6 +58,9 @@ export const UsageDashboard: React.FC = () => {
   const [customError, setCustomError] = useState<string | null>(null);
   const [appliedCustomRange, setAppliedCustomRange] = useState<{ start: string; end: string } | null>(null);
 
+  // Timezone Alignment State (Local vs UTC)
+  const [useUtc, setUseUtc] = useState<boolean>(false);
+
   // Client timezone
   const clientTimezone = useMemo(() => {
     try {
@@ -65,6 +70,8 @@ export const UsageDashboard: React.FC = () => {
     }
   }, []);
 
+  const activeTimezone = useMemo(() => (useUtc ? 'UTC' : clientTimezone), [useUtc, clientTimezone]);
+
   // Compute Active Filter Parameters for Backend Queries
   const filterParams = useMemo<DateFilterParams>(() => {
     if (selectedPreset === 'custom') {
@@ -72,20 +79,20 @@ export const UsageDashboard: React.FC = () => {
         return {
           start_date: appliedCustomRange.start,
           end_date: appliedCustomRange.end,
-          timezone: clientTimezone,
+          timezone: activeTimezone,
         };
       }
       // If custom is chosen but not yet applied, fallback safely to last_7_days
       return {
         preset: 'last_7_days',
-        timezone: clientTimezone,
+        timezone: activeTimezone,
       };
     }
     return {
       preset: selectedPreset,
-      timezone: clientTimezone,
+      timezone: activeTimezone,
     };
-  }, [selectedPreset, appliedCustomRange, clientTimezone]);
+  }, [selectedPreset, appliedCustomRange, activeTimezone]);
 
   // 1. Balance Query (Global Provider Credit)
   const {
@@ -313,8 +320,29 @@ export const UsageDashboard: React.FC = () => {
               <option value="last_7_days">Last 7 Days</option>
               <option value="last_30_days">Last 30 Days</option>
               <option value="this_month">This Month</option>
+              <option value="all_time">All Time</option>
               <option value="custom">Custom Date Range</option>
             </select>
+
+            {/* Timezone Switcher */}
+            <div className="flex items-center gap-1 border border-border-gray rounded-lg p-0.5 bg-secondary/50 text-xs font-medium ml-1">
+              <button
+                type="button"
+                onClick={() => setUseUtc(false)}
+                className={`px-2 py-1 rounded text-xs transition-colors ${!useUtc ? 'bg-white shadow-xs text-primary font-semibold' : 'text-muted-gray hover:text-primary'}`}
+                title="View according to your local timezone"
+              >
+                Local ({clientTimezone.split('/').pop()?.replace('_', ' ') || 'Local'})
+              </button>
+              <button
+                type="button"
+                onClick={() => setUseUtc(true)}
+                className={`px-2 py-1 rounded text-xs transition-colors ${useUtc ? 'bg-white shadow-xs text-primary font-semibold' : 'text-muted-gray hover:text-primary'}`}
+                title="Align with DeepSeek official dashboard (UTC calendar days)"
+              >
+                UTC (DeepSeek)
+              </button>
+            </div>
 
             {/* Active Range Dates Indicator */}
             {summaryData?.start_date && summaryData?.end_date && (
@@ -425,10 +453,10 @@ export const UsageDashboard: React.FC = () => {
           )}
         </Card>
 
-        {/* Card 2: Balance Consumed (DeepSeek API Cost for Selected Date Range) */}
+        {/* Card 2: Estimated Consumption (Application-Estimated from Token Telemetry) */}
         <Card className="flex flex-col justify-between p-4 bg-white border border-border-gray shadow-xs">
           <div className="flex items-center justify-between text-muted-gray mb-2">
-            <span className="text-xs font-semibold uppercase tracking-wider">Balance Consumed</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">Estimated Consumption</span>
             <DollarSign className="h-4 w-4 text-emerald-600" />
           </div>
           {isLoadingSummary ? (
@@ -440,11 +468,21 @@ export const UsageDashboard: React.FC = () => {
               <div className="text-2xl font-bold text-emerald-700">
                 {formatCost(summaryData?.balance_consumed_usd ?? summaryData?.total_cost_usd)}
               </div>
-              <div className="flex items-center gap-1.5 mt-1">
+              <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-emerald-700 bg-emerald-50 border-emerald-200">
+                  App Estimated
+                </Badge>
                 <span className="text-[11px] text-muted-gray">
                   {formatTokens(summaryData?.total_tokens)} tokens ({summaryData?.deepseek_llm_calls ?? summaryData?.total_llm_calls ?? 0} calls)
                 </span>
               </div>
+              {(summaryData?.deepseek_cache_hit_tokens !== undefined || summaryData?.deepseek_cache_miss_tokens !== undefined) && (
+                <div className="mt-2 pt-2 border-t border-border-gray/50 text-[10px] text-muted-gray flex flex-wrap gap-x-2">
+                  <span>Hit: <strong className="text-primary font-mono">{formatTokens(summaryData?.deepseek_cache_hit_tokens ?? summaryData?.cache_hit_tokens)}</strong></span>
+                  <span>Miss: <strong className="text-primary font-mono">{formatTokens(summaryData?.deepseek_cache_miss_tokens ?? summaryData?.cache_miss_tokens)}</strong></span>
+                  <span>Out: <strong className="text-primary font-mono">{formatTokens(summaryData?.deepseek_completion_tokens ?? summaryData?.completion_tokens)}</strong></span>
+                </div>
+              )}
             </div>
           )}
         </Card>
@@ -470,6 +508,22 @@ export const UsageDashboard: React.FC = () => {
             </div>
           )}
         </Card>
+      </div>
+
+      {/* Provider Reconciliation Notice */}
+      <div className="rounded-lg border border-sky-100 bg-sky-50/70 p-3 text-xs text-sky-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
+        <div className="flex items-start gap-2.5">
+          <Info className="h-4 w-4 text-sky-600 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-semibold text-sky-900">DeepSeek Billing Reconciliation Note:</span>{' '}
+            <span className="text-sky-800">
+              DeepSeek does not provide an automated API endpoint for historical itemized bills.
+              <strong> Live Balance</strong> reflects remaining account credit (${balanceData?.balance?.toFixed(2) ?? '0.00'}) directly from DeepSeek.
+              <strong> Estimated Consumption</strong> is calculated locally from actual token telemetry using official DeepSeek tiered rate cards ($0.003–$1.20/1M tokens).
+              Switch to <strong>UTC</strong> above to reconcile directly with DeepSeek's official web console day boundaries.
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* Session Usage Table Section */}

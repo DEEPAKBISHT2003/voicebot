@@ -83,9 +83,12 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         {/* Scrollable Navigation List (only nav links scroll if window height is very small) */}
         <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto overflow-x-hidden">
           {navigation.map((item) => {
+            const isMeetingObserver = item.href === '/meeting-observer';
             const isActive =
               item.href === '/'
                 ? location.pathname === '/'
+                : isMeetingObserver
+                ? location.pathname === '/meeting-observer' || location.pathname.startsWith('/meeting-observer/') || location.pathname.startsWith('/copilots/')
                 : location.pathname === item.href || location.pathname.startsWith(`${item.href}/`);
             return (
               <Link

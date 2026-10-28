@@ -1,16 +1,22 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as zod from 'zod';
-import { Video, AlertCircle, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
+import { Video, AlertCircle, Sparkles, ChevronDown, ChevronUp, ArrowRight } from 'lucide-react';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 import { Input } from '../components/Input';
 import { TextArea } from '../components/TextArea';
 import { ResumeUpload } from '../components/ResumeUpload';
 import { parseResumeFile } from '../api/interview';
-import { startCopilot, joinCopilotMeeting } from '../api/copilot';
+import {
+  startCopilot,
+  joinCopilotMeeting,
+  getActiveCopilotSession,
+  type ActiveCopilotSessionResponse,
+} from '../api/copilot';
+import { useAuth } from '../context/AuthContext';
 
 const schema = zod.object({
   meeting_url: zod
@@ -20,7 +26,10 @@ const schema = zod.object({
       (url) => url.startsWith('http://') || url.startsWith('https://'),
       'Please enter a valid URL (starting with https://)'
     ),
-  candidate_name: zod.string().optional(),
+  candidate_name: zod
+    .string()
+    .min(1, 'Candidate name is required.')
+    .refine((name) => name.trim().length > 0, 'Candidate name cannot be empty.'),
   interviewer: zod.string().optional(),
   jd: zod.string().min(10, 'Job description must be at least 10 characters.'),
   resume: zod.string().min(10, 'Resume text is required (upload a file or paste text below).'),
@@ -40,6 +49,16 @@ Real-Time Guidance Rules:
 
 export const MeetingObserver: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { user } = useAuth();
+
+  const isExplicitNew = location.pathname.endsWith('/new');
+  const storageKey = `active_copilot_session_${user?.id || 'default'}`;
+
+  const [isCheckingActive, setIsCheckingActive] = useState<boolean>(true);
+  const [activeSession, setActiveSession] = useState<ActiveCopilotSessionResponse | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
@@ -64,6 +83,48 @@ export const MeetingObserver: React.FC = () => {
       custom_prompt: DEFAULT_COPILOT_PROMPT,
     },
   });
+
+  const checkActiveSession = useCallback(async () => {
+    setIsCheckingActive(true);
+    setCheckError(null);
+    try {
+      const res = await getActiveCopilotSession();
+      if (res.has_active_session && res.session_id) {
+        try {
+          localStorage.setItem(storageKey, res.session_id);
+        } catch {
+          // ignore storage quota/security issues
+        }
+        setActiveSession(res);
+
+        // If user navigated to default /meeting-observer and an active interview exists, restore it directly
+        if (!isExplicitNew) {
+          navigate(`/copilots/${res.session_id}`, { replace: true });
+          return;
+        }
+      } else {
+        try {
+          localStorage.removeItem(storageKey);
+        } catch {
+          // ignore
+        }
+        setActiveSession(null);
+      }
+    } catch (err: any) {
+      console.error('Failed to check active session:', err);
+      setCheckError(
+        err.response?.data?.detail ||
+        err.message ||
+        'Unable to check active session status. Please verify your connection.'
+      );
+    } finally {
+      setIsCheckingActive(false);
+    }
+  }, [isExplicitNew, navigate, storageKey]);
+
+  useEffect(() => {
+    checkActiveSession();
+  }, [checkActiveSession]);
 
   const handleFileUpload = async (file: File) => {
     setUploadedFile(file);
@@ -90,6 +151,14 @@ export const MeetingObserver: React.FC = () => {
   };
 
   const onSubmit = async (data: FormData) => {
+    // Enforce single active session concurrency policy
+    if (activeSession?.has_active_session && activeSession.session_id) {
+      setErrorMsg(
+        `An active interview is already in progress for ${activeSession.candidate_name || 'a candidate'} (${activeSession.session_id}). Please resume or end the existing session before starting a new one.`
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     setErrorMsg(null);
 
@@ -100,8 +169,15 @@ export const MeetingObserver: React.FC = () => {
         resume: data.resume || '',
         custom_prompt: data.custom_prompt || DEFAULT_COPILOT_PROMPT,
         interviewer: data.interviewer?.trim() || undefined,
-        candidate_name: data.candidate_name?.trim() || undefined,
+        candidate_name: data.candidate_name.trim(),
       });
+
+      // Save session hint for client recovery
+      try {
+        localStorage.setItem(storageKey, copilotResponse.session_id);
+      } catch {
+        // ignore
+      }
 
       // 2. Trigger the Teams observer bot to join the meeting
       await joinCopilotMeeting(
@@ -121,6 +197,37 @@ export const MeetingObserver: React.FC = () => {
     }
   };
 
+  // State A: Checking active session
+  if (isCheckingActive) {
+    return (
+      <div className="flex flex-col items-center justify-center py-24 space-y-4">
+        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary" />
+        <p className="text-sm font-medium text-primary">Checking active session status...</p>
+      </div>
+    );
+  }
+
+  // State B: Active session check error
+  if (checkError) {
+    return (
+      <div className="p-6 rounded-xl border border-red-200 bg-red-50 text-red-900 space-y-4 max-w-xl mx-auto my-12">
+        <div className="flex items-start gap-3">
+          <AlertCircle className="h-5 w-5 text-red-600 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="text-sm font-bold text-red-900">Active Session Lookup Failed</h3>
+            <p className="text-xs text-red-700 mt-1">{checkError}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <Button variant="primary" size="sm" onClick={() => checkActiveSession()}>
+            Retry Connection
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  // State C: Setup form
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
@@ -132,6 +239,30 @@ export const MeetingObserver: React.FC = () => {
           Deploy a silent AI observer bot to your Microsoft Teams meeting to capture real-time captions, analyze candidate responses, and provide live interview guidance.
         </p>
       </div>
+
+      {/* Active Session Warning Banner (when on explicit new session route) */}
+      {isExplicitNew && activeSession?.has_active_session && activeSession.session_id && (
+        <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-sm">
+              <span className="font-bold">Active Interview In Progress:</span> You already have an ongoing Meeting Observer session
+              {activeSession.candidate_name ? ` with candidate "${activeSession.candidate_name}"` : ''}.
+              You must resume or end the active session before launching another interview.
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={() => navigate(`/copilots/${activeSession.session_id}`)}
+            className="shrink-0 bg-amber-600 hover:bg-amber-700 text-white"
+          >
+            Resume Active Session
+            <ArrowRight className="h-4 w-4 ml-1.5" />
+          </Button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="p-4 rounded-lg bg-yellow-50 border border-yellow-200 text-sm text-yellow-800 flex items-start gap-2.5">
@@ -147,47 +278,51 @@ export const MeetingObserver: React.FC = () => {
             <Input
               label="Microsoft Teams Meeting Link"
               id="meeting_url"
+              required
               placeholder="https://teams.microsoft.com/l/meetup-join/..."
               error={errors.meeting_url?.message}
               {...register('meeting_url')}
             />
-            <p className="text-[11px] text-muted-gray">
-              Provide the full Microsoft Teams invitation link. A silent observer bot will join the call to stream audio for transcription.
+            <p className="text-xs text-muted-gray">
+              Paste the full invitation URL for the scheduled Microsoft Teams interview meeting.
             </p>
           </div>
 
-          {/* Interviewer & Candidate Info */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1">
+          {/* Candidate Name & Interviewer Name (2-column layout) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
               <Input
-                label="Interviewer Name (Optional)"
-                id="interviewer"
-                placeholder="e.g. Jane Doe"
-                error={errors.interviewer?.message}
-                {...register('interviewer')}
-              />
-              <p className="text-[11px] text-muted-gray">
-                Name of the person taking the interview (can also be auto-detected from live captions).
-              </p>
-            </div>
-            <div className="space-y-1">
-              <Input
-                label="Candidate Name (Optional)"
+                label="Candidate Name"
                 id="candidate_name"
-                placeholder="e.g. John Doe"
+                required
+                placeholder="e.g. Alex Johnson"
                 error={errors.candidate_name?.message}
                 {...register('candidate_name')}
               />
-              <p className="text-[11px] text-muted-gray">
-                Candidate's name (auto-extracted from resume if left empty).
+              <p className="text-xs text-muted-gray">
+                Candidate's name for report dossiers and targeted verification questions.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Input
+                label="Interviewer Name (Optional)"
+                id="interviewer"
+                placeholder="e.g. Sarah Connor"
+                error={errors.interviewer?.message}
+                {...register('interviewer')}
+              />
+              <p className="text-xs text-muted-gray">
+                Distinguishes interviewers from candidates during dynamic speaker tracking.
               </p>
             </div>
           </div>
 
-          {/* Job Description */}
+          {/* Job Description (JD) */}
           <TextArea
             label="Job Description (JD)"
             id="jd"
+            required
             rows={6}
             placeholder="Paste the target job description or role requirements here..."
             error={errors.jd?.message}
@@ -196,6 +331,7 @@ export const MeetingObserver: React.FC = () => {
 
           {/* Resume Upload Box */}
           <ResumeUpload
+            required
             uploadedFile={uploadedFile}
             isParsing={isParsing}
             onFileSelect={handleFileUpload}
@@ -206,23 +342,24 @@ export const MeetingObserver: React.FC = () => {
           <TextArea
             label="Candidate Resume Content"
             id="resume"
-            rows={8}
-            placeholder="Parsed resume content will appear here, or you can paste candidate resume text directly..."
+            required
+            rows={6}
+            placeholder="Paste raw resume text here, or upload a PDF/TXT file above..."
             error={errors.resume?.message}
             {...register('resume')}
           />
 
-          {/* Advanced / Optional System Prompt Accordion */}
-          <div className="border-t border-border-gray pt-4">
+          {/* Advanced Observer Directives Collapsible */}
+          <div className="border border-border-gray/60 rounded-lg p-4 bg-secondary/30">
             <button
               type="button"
-              onClick={() => setShowAdvancedPrompt(!showAdvancedPrompt)}
-              className="flex items-center justify-between w-full text-xs font-semibold text-primary hover:text-primary/80 transition-colors"
+              onClick={() => setShowAdvancedPrompt((prev) => !prev)}
+              className="flex items-center justify-between w-full text-left font-semibold text-xs text-primary"
             >
-              <span className="flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-muted-gray" />
-                Advanced Observer Guidance Prompt (Optional)
-              </span>
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-primary" />
+                <span>Advanced AI Guidance Directives (Optional)</span>
+              </div>
               {showAdvancedPrompt ? (
                 <ChevronUp className="h-4 w-4 text-muted-gray" />
               ) : (
@@ -231,16 +368,16 @@ export const MeetingObserver: React.FC = () => {
             </button>
 
             {showAdvancedPrompt && (
-              <div className="mt-3 space-y-2 animate-fadeIn">
+              <div className="mt-3 space-y-2">
                 <TextArea
                   id="custom_prompt"
                   rows={8}
-                  placeholder="Customize the real-time evaluation and recommendation prompt for the observer..."
+                  placeholder="Specify custom interview criteria, focus areas, or evaluation rubrics..."
                   error={errors.custom_prompt?.message}
                   {...register('custom_prompt')}
                 />
                 <p className="text-[11px] text-muted-gray">
-                  Customize the criteria and instruction rules the AI uses to evaluate candidate answers and suggest follow-up questions.
+                  Customize the AI Observer's guidance criteria, domain-specific deep-dive questions, and focus areas.
                 </p>
               </div>
             )}
@@ -248,7 +385,7 @@ export const MeetingObserver: React.FC = () => {
         </Card>
 
         {/* Action Buttons */}
-        <div className="flex justify-end gap-3">
+        <div className="flex items-center justify-end gap-3">
           <Button
             type="button"
             variant="outline"
@@ -261,7 +398,7 @@ export const MeetingObserver: React.FC = () => {
             type="submit"
             variant="primary"
             isLoading={isSubmitting}
-            disabled={isParsing}
+            disabled={isParsing || Boolean(isExplicitNew && activeSession?.has_active_session)}
           >
             <Video className="h-4 w-4 mr-2" />
             {isSubmitting ? 'Joining Meeting as Observer...' : 'Launch Meeting Observer'}

@@ -14,6 +14,7 @@ from services.copilot.src.core.config import Settings
 from services.auth.src.deps import get_current_user
 from services.copilot.src.services.readiness import compute_readiness
 from services.copilot.src.websocket.handler import stop_native_monitor
+from services.interview.src.api.interviews import is_session_ongoing
 
 router = APIRouter()
 
@@ -42,6 +43,22 @@ async def start_copilot(
     current_user=Depends(get_current_user),
 ):
     try:
+        user_id_str = str(current_user.id) if current_user else None
+        user_email = current_user.email if current_user else None
+
+        # Enforce single active session policy per user and prevent duplicate bot spawns
+        for sid, sess in active_sessions.items():
+            s_uid = str(sess.get("user_id") or "")
+            s_email = sess.get("organizer_email")
+            if (user_id_str and s_uid == user_id_str) or (user_email and s_email == user_email):
+                if is_session_ongoing(sid, sess, active_sessions={}, copilot_active=active_sessions):
+                    if not req.session_id or req.session_id != sid:
+                        logger.warning(f"User {user_email or user_id_str} attempted duplicate session start while {sid} is ongoing")
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"An active interview session is already in progress ({sid}). Please resume or end the existing session before starting a new one."
+                        )
+
         session_id = await repo.create_session(
             jd=req.jd,
             resume=req.resume,
@@ -93,6 +110,8 @@ async def start_copilot(
         
         logger.info(f"Initialized AI Copilot Session: {session_id}")
         return {"session_id": session_id, "status": "Connecting to audio stream..."}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to start copilot session: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -666,6 +685,50 @@ async def list_copilot_sessions(
     except Exception as e:
         logger.error(f"Failed to list copilot sessions: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/active")
+async def get_active_copilot_session(
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """
+    Returns the currently active Copilot session for the authenticated user, if one exists.
+    Enforces user isolation and authoritative session-ongoing validation.
+    """
+    try:
+        user_id_str = str(current_user.id) if current_user else None
+        user_email = current_user.email if current_user else None
+
+        candidate_sessions = []
+        for sid, sess in active_sessions.items():
+            sess_uid = str(sess.get("user_id") or "")
+            sess_email = sess.get("organizer_email")
+
+            # RBAC: Only match sessions belonging to current_user
+            if (user_id_str and sess_uid == user_id_str) or (user_email and sess_email == user_email):
+                if is_session_ongoing(sid, sess, active_sessions={}, copilot_active=active_sessions):
+                    candidate_sessions.append((sid, sess))
+
+        if not candidate_sessions:
+            return {
+                "has_active_session": False,
+                "session_id": None,
+            }
+
+        # If multiple exist for any reason, sort by timestamp descending to pick latest
+        candidate_sessions.sort(key=lambda item: item[1].get("timestamp") or "", reverse=True)
+        active_sid, active_sess = candidate_sessions[0]
+
+        return {
+            "has_active_session": True,
+            "session_id": str(active_sid),
+            "candidate_name": active_sess.get("candidate_name"),
+            "interviewer": active_sess.get("interviewer"),
+            "timestamp": active_sess.get("timestamp"),
+        }
+    except Exception as e:
+        logger.error(f"Error querying active copilot session: {e}")
+        raise HTTPException(status_code=500, detail="Failed to retrieve active session status.")
 
 @router.get("/{session_id}")
 async def get_copilot_session(

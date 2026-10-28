@@ -48,6 +48,20 @@ class MockQuerySet:
     async def count(self):
         return len(self.items)
 
+    def all(self):
+        return self
+
+    def distinct(self, *args, **kwargs):
+        return self
+
+    def values_list(self, *fields, flat=False):
+        async def _coro():
+            if flat and fields:
+                f_name = fields[0]
+                return [getattr(item, f_name, None) for item in self.items if hasattr(item, f_name)]
+            return self.items
+        return _coro()
+
     def __await__(self):
         async def _coro():
             return self.items
@@ -328,3 +342,90 @@ def test_api_usage_summary_endpoint():
     resp_invalid = client.get("/api/copilot/usage/summary?start_date=2026-10-25&end_date=2026-10-20")
     assert resp_invalid.status_code == 400
     assert "Start date cannot be after end date" in resp_invalid.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# Test 7: All-Time Preset and Reconciliation Metadata
+# ---------------------------------------------------------------------------
+
+def test_parse_date_range_all_time_preset():
+    """Verify all / all_time preset returns unbound interval."""
+    start_utc, end_utc, preset, tz = parse_date_range(preset="all_time", timezone_str="UTC")
+    assert start_utc is None
+    assert end_utc is None
+    assert preset == "all_time"
+    assert tz == "UTC"
+
+    start_utc_all, end_utc_all, preset_all, _ = parse_date_range(preset="all", timezone_str="UTC")
+    assert start_utc_all is None
+    assert end_utc_all is None
+    assert preset_all == "all_time"
+
+
+@pytest.mark.asyncio
+async def test_get_usage_summary_reconciliation_metadata():
+    """Verify application-estimated status and token breakdown fields."""
+    service = CopilotDashboardUsageService()
+    sid = uuid.uuid4()
+
+    rec = MagicMock(
+        prompt_tokens=1500,
+        completion_tokens=500,
+        total_tokens=2000,
+        cache_hit_tokens=1000,
+        cache_miss_tokens=500,
+        cost_usd=Decimal("0.000350"),
+        duration_ms=400,
+        model="deepseek-v4-flash",
+        stage="unified_qa",
+        session_id=sid,
+    )
+
+    with patch("services.copilot.src.models.copilot.CopilotLLMUsageRecordModel.all", return_value=MockQuerySet([rec])), \
+         patch("services.copilot.src.models.copilot.CopilotSessionModel.all", return_value=MockQuerySet([])), \
+         patch("services.copilot.src.models.copilot.CopilotSessionModel.filter", return_value=MockQuerySet([])):
+
+        summary = await service.get_usage_summary(preset="last_7_days")
+
+        assert summary["cost_accounting_status"] == "application_estimated"
+        assert summary["provider_usage_api_available"] is False
+        assert summary["cache_hit_tokens"] == 1000
+        assert summary["cache_miss_tokens"] == 500
+        assert summary["deepseek_cache_hit_tokens"] == 1000
+        assert summary["deepseek_cache_miss_tokens"] == 500
+        assert summary["deepseek_prompt_tokens"] == 1500
+        assert summary["deepseek_completion_tokens"] == 500
+        assert summary["balance_consumed_usd"] == 0.000350
+
+
+@pytest.mark.asyncio
+async def test_session_usage_list_reconciliation_consistency():
+    """Verify session table total matches summary balance consumed for the date window."""
+    service = CopilotDashboardUsageService()
+    sid = uuid.uuid4()
+
+    mock_rec = MagicMock(
+        session_id=sid,
+        prompt_tokens=800,
+        completion_tokens=200,
+        total_tokens=1000,
+        cost_usd=Decimal("0.000210"),
+    )
+    mock_session = MagicMock(
+        session_id=sid,
+        timestamp=datetime.now(timezone.utc),
+        meeting_started_at=datetime.now(timezone.utc),
+        meeting_ended_at=None,
+        meeting_duration_seconds=300,
+    )
+
+    with patch("services.copilot.src.models.copilot.CopilotLLMUsageRecordModel.filter", return_value=MockQuerySet([mock_rec])), \
+         patch("services.copilot.src.models.copilot.CopilotSessionModel.all", return_value=MockQuerySet([mock_session])), \
+         patch("services.copilot.src.models.copilot.CopilotSessionModel.filter", return_value=MockQuerySet([mock_session])):
+
+        sess_list = await service.get_session_usage_list(preset="last_7_days")
+        assert sess_list["total"] == 1
+        item = sess_list["items"][0]
+        assert item["total_cost_usd"] == 0.000210
+        assert item["total_tokens"] == 1000
+        assert sess_list["cost_accounting_status"] == "application_estimated"

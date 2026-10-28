@@ -12,6 +12,10 @@ import { ResumeUpload } from '../components/ResumeUpload';
 import { startInterview, parseResumeFile } from '../api/interview';
 
 const schema = zod.object({
+  candidate_name: zod
+    .string()
+    .min(1, 'Candidate name is required.')
+    .refine((name) => name.trim().length > 0, 'Candidate name cannot be empty.'),
   jd: zod.string().min(10, 'Job description must be at least 10 characters.'),
   resume: zod.string().min(10, 'Resume text is required (upload a file or paste text below).'),
   custom_prompt: zod.string().optional(),
@@ -54,6 +58,7 @@ export const NewInterview: React.FC = () => {
   } = useForm<FormData>({
     resolver: zodResolver(schema),
     defaultValues: {
+      candidate_name: '',
       jd: '',
       resume: '',
       custom_prompt: DEFAULT_INTERVIEWER_PROMPT,
@@ -106,6 +111,7 @@ export const NewInterview: React.FC = () => {
     try {
       // Direct voice bot interview (Active Interviewer / Mia)
       const response = await startInterview({
+        candidate_name: data.candidate_name.trim(),
         jd: data.jd,
         resume: data.resume || '',
         custom_prompt: data.custom_prompt || '',
@@ -157,10 +163,26 @@ export const NewInterview: React.FC = () => {
             </p>
           </div>
 
+          {/* Candidate Name */}
+          <div className="space-y-1.5">
+            <Input
+              label="Candidate Name"
+              id="candidate_name"
+              required
+              placeholder="e.g. John Doe"
+              error={errors.candidate_name?.message}
+              {...register('candidate_name')}
+            />
+            <p className="text-[11px] text-muted-gray">
+              Full name of the candidate being interviewed (required).
+            </p>
+          </div>
+
           {/* Job Description */}
           <TextArea
             label="Job Description (JD)"
             id="jd"
+            required
             rows={6}
             placeholder="Paste the target job description or role requirements here..."
             error={errors.jd?.message}
@@ -169,6 +191,7 @@ export const NewInterview: React.FC = () => {
 
           {/* Resume Upload Box */}
           <ResumeUpload
+            required
             uploadedFile={uploadedFile}
             isParsing={isParsing}
             onFileSelect={handleFileUpload}
@@ -179,6 +202,7 @@ export const NewInterview: React.FC = () => {
           <TextArea
             label="Parsed Resume Content"
             id="resume"
+            required
             rows={8}
             placeholder="Parsed resume content will appear here, or you can paste your resume details directly..."
             error={errors.resume?.message}
