@@ -3,10 +3,12 @@ import re
 import time
 from typing import List, Dict, Any, Optional, Union
 import uuid
+from datetime import datetime, timezone
 from loguru import logger
 from openai import AsyncOpenAI
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 
 def clean_json_loads(text: str) -> dict:
@@ -131,16 +133,39 @@ Analyze the dialogue and return a structured JSON object with EXACTLY this schem
 You must output ONLY valid JSON matching this schema. Do not output markdown code blocks or additional text."""
 
         try:
+            req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
+            with langfuse_service.observe_generation(
+                name="role_identifier",
+                session_id=session_id,
+                stage="role_identifier",
                 model=self.model,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+                call_identifier="role_identifier",
+            ) as lf_gen:
+                try:
+                    chat_completion = await self.client.chat.completions.create(
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt}
+                        ],
+                        model=self.model,
+                        response_format={"type": "json_object"}
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[RoleIdentifier] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:

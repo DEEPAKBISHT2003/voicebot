@@ -3,12 +3,14 @@ import json
 import time
 import asyncio
 from typing import List, Dict, Any, Optional, Set, Union
+from datetime import datetime, timezone
 import uuid
 from openai import AsyncOpenAI
 from loguru import logger
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.precompiler import CompactProfile
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 
 def clean_json_loads(text: str) -> dict:
@@ -522,7 +524,8 @@ Output a single JSON object with EXACTLY this top-level schema:
         custom_prompt: str = "",
         timeout: float = 25.0,
         session_id: Optional[Union[str, uuid.UUID]] = None,
-        stage: str = "final_evaluation"
+        stage: str = "final_evaluation",
+        call_identifier: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Executes the optimized final evaluation using the Structured Evidence Dossier.
@@ -541,20 +544,45 @@ Output a single JSON object with EXACTLY this top-level schema:
 
         system_prompt, user_prompt = self.build_prompts(dossier)
 
-        try:
+        call_id = call_identifier or "dossier_synthesis_shadow"
+        obs_name = "final_eval_shadow"
+
+        with langfuse_service.observe_generation(
+            name=obs_name,
+            session_id=session_id,
+            stage=stage,
+            model=self.model,
+            call_identifier=call_id,
+            metadata={
+                "operation": "final_eval_shadow",
+                "shadow_evaluation": True,
+            },
+        ) as gen_ctx:
+            req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt}
-                    ],
-                    model=self.model,
-                    response_format={"type": "json_object"}
-                ),
-                timeout=timeout
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+            try:
+                chat_completion = await asyncio.wait_for(
+                    self.client.chat.completions.create(
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt}
+                        ],
+                        model=self.model,
+                        response_format={"type": "json_object"}
+                    ),
+                    timeout=timeout
+                )
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                gen_ctx.record_completion(chat_completion, request_time=req_time, duration_ms=duration_ms)
+
+            except asyncio.TimeoutError as timeout_err:
+                gen_ctx.record_error(timeout_err)
+                logger.error(f"[Phase5A Shadow] LLM call timed out after {timeout} seconds: {timeout_err}")
+                return None
+            except Exception as e:
+                gen_ctx.record_error(e)
+                logger.error(f"[Phase5A Shadow] Error executing optimized final evaluation: {e}")
+                return None
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:
@@ -564,7 +592,7 @@ Output a single JSON object with EXACTLY this top-level schema:
                         model=self.model,
                         usage=chat_completion.usage,
                         duration_ms=duration_ms,
-                        call_identifier="dossier_synthesis",
+                        call_identifier=call_id,
                     )
                 except Exception as usage_err:
                     logger.warning(
@@ -572,7 +600,11 @@ Output a single JSON object with EXACTLY this top-level schema:
                     )
 
             content = chat_completion.choices[0].message.content or "{}"
-            raw_dict = clean_json_loads(content)
+            try:
+                raw_dict = clean_json_loads(content)
+            except Exception as json_err:
+                logger.error(f"[Phase5A Shadow] JSON decode error in optimized final evaluation: {json_err}")
+                return None
 
             validated = self._validate_and_sanitize_response(raw_dict, confirmed_qa_pairs)
             if not validated:
@@ -587,10 +619,6 @@ Output a single JSON object with EXACTLY this top-level schema:
                     "estimated_tokens": est_tokens
                 }
             }
-
-        except Exception as e:
-            logger.error(f"[Phase5A Shadow] Error executing optimized final evaluation: {e}")
-            return None
 
     def compare_evaluations(
         self,
@@ -743,7 +771,10 @@ Output a single JSON object with EXACTLY this top-level schema:
             transcript=transcript,
             jd=jd,
             resume=resume,
-            custom_prompt=custom_prompt
+            custom_prompt=custom_prompt,
+            session_id=session_id,
+            stage="final_eval_shadow",
+            call_identifier="dossier_synthesis_shadow",
         )
 
         if not opt_result:

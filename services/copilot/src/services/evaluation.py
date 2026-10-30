@@ -3,10 +3,12 @@ import json
 import time
 from typing import Optional, Dict, Any, Union
 import uuid
+from datetime import datetime, timezone
 from openai import AsyncOpenAI
 from loguru import logger
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 from services.copilot.src.services.unified_qa_worker import (
     calculate_deterministic_accuracy_score,
     is_resume_match_applicable
@@ -79,15 +81,38 @@ Evaluate the candidate's response and output a structured JSON object with the f
 You must output ONLY valid JSON matching this schema. Do not output markdown code blocks or additional text.
 """
         try:
+            req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
+            with langfuse_service.observe_generation(
+                name="qa_accuracy_legacy",
+                session_id=session_id,
+                stage="qa_accuracy_legacy",
                 model=self.model,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+                call_identifier="evaluate_response",
+            ) as lf_gen:
+                try:
+                    chat_completion = await self.client.chat.completions.create(
+                        messages=[
+                            {"role": "user", "content": prompt}
+                        ],
+                        model=self.model,
+                        response_format={"type": "json_object"}
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[EvaluationService] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:
@@ -206,19 +231,43 @@ No explanation.
 No feedback.
 No additional fields.
 """
+        obs_name = "final_evaluation_legacy" if stage in ("final_evaluation_legacy", "qa_accuracy") else stage
         try:
+            req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    messages=[
-                        {"role": "user", "content": prompt}
-                    ],
-                    model=self.model,
-                    response_format={"type": "json_object"}
-                ),
-                timeout=12.0
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+            with langfuse_service.observe_generation(
+                name=obs_name,
+                session_id=session_id,
+                stage=stage,
+                model=self.model,
+                call_identifier=call_identifier or "evaluate_accuracy",
+            ) as lf_gen:
+                try:
+                    chat_completion = await asyncio.wait_for(
+                        self.client.chat.completions.create(
+                            messages=[
+                                {"role": "user", "content": prompt}
+                            ],
+                            model=self.model,
+                            response_format={"type": "json_object"}
+                        ),
+                        timeout=12.0
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[EvaluationService] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:

@@ -24,6 +24,7 @@ from services.copilot.src.services.final_evaluation_comparator import (
     get_optimized_final_eval_production_metrics
 )
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 
 def clean_json_loads(text: str) -> dict:
@@ -1762,16 +1763,39 @@ Or when no complete Q/A exists:
         logger.info(f"[QA_DETECTOR] session_id={self.session_id} turn_count={len(recent_turns)}")
 
         try:
+            req_time = datetime.datetime.now(datetime.timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
+            with langfuse_service.observe_generation(
+                name="qa_detector",
+                session_id=self.session_id,
+                stage="qa_detector",
                 model=self.model,
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=0.1,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+                call_identifier="qa_detector",
+            ) as lf_gen:
+                try:
+                    chat_completion = await self.client.chat.completions.create(
+                        model=self.model,
+                        messages=[
+                            {"role": "user", "content": prompt}
+                        ],
+                        temperature=0.1,
+                        response_format={"type": "json_object"}
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[QA_DETECTOR] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if self.session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:

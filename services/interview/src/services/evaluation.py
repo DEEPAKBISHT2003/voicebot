@@ -1,10 +1,12 @@
 import json
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Optional, Union
 from openai import AsyncOpenAI
 from loguru import logger
 from services.interview.src.core.config import Settings
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 def clean_json_loads(text: str) -> dict:
     """Safely parse JSON responses that may be wrapped in markdown codeblocks."""
@@ -74,16 +76,33 @@ Evaluate the candidate's response and output a structured JSON object with the f
 
 You must output ONLY valid JSON matching this schema. Do not output markdown code blocks or additional text.
 """
-        try:
+        call_id = call_identifier or "candidate_evaluation"
+        with langfuse_service.observe_generation(
+            name="interview_candidate_eval",
+            session_id=session_id,
+            stage=stage,
+            model=self.model,
+            call_identifier=call_id,
+            metadata={
+                "operation": "interview_candidate_eval",
+            },
+        ) as gen_ctx:
+            req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
-                model=self.model,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+            try:
+                chat_completion = await self.client.chat.completions.create(
+                    messages=[
+                        {"role": "user", "content": prompt}
+                    ],
+                    model=self.model,
+                    response_format={"type": "json_object"}
+                )
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                gen_ctx.record_completion(chat_completion, request_time=req_time, duration_ms=duration_ms)
+            except Exception as e:
+                gen_ctx.record_error(e)
+                logger.error(f"Error during candidate response evaluation: {e}")
+                return self._get_empty_evaluation(f"Evaluation failed: {e}")
 
             actual_model = getattr(chat_completion, "model", None) or self.model
             usage = getattr(chat_completion, "usage", None)
@@ -98,7 +117,7 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
                             model=actual_model,
                             usage=usage,
                             duration_ms=duration_ms,
-                            call_identifier=call_identifier,
+                            call_identifier=call_id,
                         )
                     except Exception as usage_err:
                         logger.warning(
@@ -111,10 +130,11 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
                     )
 
             response_text = chat_completion.choices[0].message.content
-            return clean_json_loads(response_text)
-        except Exception as e:
-            logger.error(f"Error during candidate response evaluation: {e}")
-            return self._get_empty_evaluation(f"Evaluation failed: {e}")
+            try:
+                return clean_json_loads(response_text)
+            except Exception as json_err:
+                logger.error(f"Error parsing candidate response evaluation JSON: {json_err}")
+                return self._get_empty_evaluation(f"Evaluation failed: {json_err}")
 
     def _get_empty_evaluation(self, comment: str) -> dict:
         return {

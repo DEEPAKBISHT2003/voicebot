@@ -2,11 +2,13 @@ import asyncio
 import json
 import time
 from typing import List, Dict, Any, Optional, Union
+from datetime import datetime, timezone
 import uuid
 from openai import AsyncOpenAI
 from loguru import logger
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 
 def clean_json_loads(text: str) -> dict:
@@ -133,7 +135,8 @@ class FinalEvaluationService:
         confirmed_qa_pairs: Optional[List[Dict[str, Any]]] = None,
         custom_prompt: str = "",
         session_id: Optional[Union[str, uuid.UUID]] = None,
-        stage: str = "final_evaluation"
+        stage: str = "final_evaluation",
+        call_identifier: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Public entry point for Final Evaluation synthesis.
@@ -252,35 +255,63 @@ Output a single JSON object with EXACTLY this top-level schema:
 
         raw_dict = None
         for attempt in range(2):
-            try:
-                if attempt == 0:
-                    logger.info(f"[FinalEvaluationService] Submitting interview evaluation request to {self.model}...")
-                else:
-                    logger.warning(
-                        "[FinalEvaluationService] First attempt returned malformed JSON. "
-                        "Executing single retry with strict JSON instruction..."
-                    )
-                    messages.append({
-                        "role": "user",
-                        "content": (
-                            "Your previous response could not be parsed as valid JSON. "
-                            "Return ONLY valid RFC 8259 JSON matching the required schema. "
-                            "Do not include markdown fences, commentary, or unescaped double quotes inside strings. "
-                            "Use single quotes '...' when quoting candidate speech or terms. "
-                            "Ensure the output is a single root object with all 8 top-level keys ending with '}'."
-                        )
-                    })
-
+            call_id = (
+                f"{call_identifier or 'dossier_synthesis'}_attempt_{attempt + 1}"
+                if attempt > 0
+                else (call_identifier or "dossier_synthesis")
+            )
+            with langfuse_service.observe_generation(
+                name="final_evaluation",
+                session_id=session_id,
+                stage=stage,
+                model=self.model,
+                call_identifier=call_id,
+                metadata={
+                    "attempt": attempt + 1,
+                    "max_attempts": 2,
+                    "is_retry": attempt > 0,
+                },
+            ) as gen_ctx:
+                req_time = datetime.now(timezone.utc)
                 t0 = time.monotonic()
-                chat_completion = await asyncio.wait_for(
-                    self.client.chat.completions.create(
-                        messages=messages,
-                        model=self.model,
-                        response_format={"type": "json_object"}
-                    ),
-                    timeout=45.0
-                )
-                duration_ms = int((time.monotonic() - t0) * 1000)
+                try:
+                    if attempt == 0:
+                        logger.info(f"[FinalEvaluationService] Submitting interview evaluation request to {self.model}...")
+                    else:
+                        logger.warning(
+                            "[FinalEvaluationService] First attempt returned malformed JSON. "
+                            "Executing single retry with strict JSON instruction..."
+                        )
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "Your previous response could not be parsed as valid JSON. "
+                                "Return ONLY valid RFC 8259 JSON matching the required schema. "
+                                "Do not include markdown fences, commentary, or unescaped double quotes inside strings. "
+                                "Use single quotes '...' when quoting candidate speech or terms. "
+                                "Ensure the output is a single root object with all 8 top-level keys ending with '}'."
+                            )
+                        })
+
+                    chat_completion = await asyncio.wait_for(
+                        self.client.chat.completions.create(
+                            messages=messages,
+                            model=self.model,
+                            response_format={"type": "json_object"}
+                        ),
+                        timeout=45.0
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    gen_ctx.record_completion(chat_completion, request_time=req_time, duration_ms=duration_ms)
+
+                except asyncio.TimeoutError as timeout_err:
+                    gen_ctx.record_error(timeout_err)
+                    logger.error(f"[FinalEvaluationService] LLM call timed out after 45.0 seconds on attempt {attempt + 1}.")
+                    return None
+                except Exception as e:
+                    gen_ctx.record_error(e)
+                    logger.error(f"[FinalEvaluationService] Unexpected error during interview evaluation on attempt {attempt + 1}: {e}")
+                    return None
 
                 if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                     try:
@@ -290,7 +321,7 @@ Output a single JSON object with EXACTLY this top-level schema:
                             model=self.model,
                             usage=chat_completion.usage,
                             duration_ms=duration_ms,
-                            call_identifier="dossier_synthesis",
+                            call_identifier=call_id,
                         )
                     except Exception as usage_err:
                         logger.warning(
@@ -316,13 +347,6 @@ Output a single JSON object with EXACTLY this top-level schema:
                         continue
                     logger.error("[FinalEvaluationService] Malformed JSON persisted after retry.")
                     return None
-
-            except asyncio.TimeoutError:
-                logger.error(f"[FinalEvaluationService] LLM call timed out after 45.0 seconds on attempt {attempt + 1}.")
-                return None
-            except Exception as e:
-                logger.error(f"[FinalEvaluationService] Unexpected error during interview evaluation on attempt {attempt + 1}: {e}")
-                return None
 
         if not raw_dict:
             return None

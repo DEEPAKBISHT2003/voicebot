@@ -7,6 +7,7 @@ from loguru import logger
 from typing import List, Dict, Any, Optional, Union
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 def clean_json_loads(text: str) -> dict:
     """Safely parse JSON responses that may be wrapped in markdown codeblocks."""
@@ -162,14 +163,45 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
         try:
             req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
-                model=self.model,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+            try:
+                with langfuse_service.observe_generation(
+                    name="copilot_assistance",
+                    session_id=session_id,
+                    stage="assistance",
+                    model=self.model,
+                    call_identifier="copilot_assistance",
+                ) as lf_gen:
+                    try:
+                        chat_completion = await self.client.chat.completions.create(
+                            messages=[
+                                {"role": "user", "content": prompt}
+                            ],
+                            model=self.model,
+                            response_format={"type": "json_object"}
+                        )
+                        duration_ms = int((time.monotonic() - t0) * 1000)
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as api_err:
+                        lf_gen.record_error(api_err)
+                        raise
+            except Exception as lf_or_api_err:
+                if 'chat_completion' not in locals():
+                    # If Langfuse instrumentation failed before calling provider, execute provider call directly
+                    logger.warning(f"[CopilotEngine] Langfuse instrumentation fallback to direct call: {lf_or_api_err}")
+                    chat_completion = await self.client.chat.completions.create(
+                        messages=[
+                            {"role": "user", "content": prompt}
+                        ],
+                        model=self.model,
+                        response_format={"type": "json_object"}
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                else:
+                    raise lf_or_api_err
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:
@@ -258,14 +290,36 @@ Rules:
         try:
             req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
+            with langfuse_service.observe_generation(
+                name="initial_suggestions_fallback",
+                session_id=session_id,
+                stage="initial_suggestions_fallback",
                 model=self.model,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+                call_identifier="initial_suggestions",
+            ) as lf_gen:
+                try:
+                    chat_completion = await self.client.chat.completions.create(
+                        messages=[
+                            {"role": "user", "content": prompt}
+                        ],
+                        model=self.model,
+                        response_format={"type": "json_object"}
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[CopilotEngine] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:
@@ -374,15 +428,37 @@ Return ONLY valid JSON matching this schema:
         try:
             req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
+            with langfuse_service.observe_generation(
+                name="dynamic_suggestions_fallback",
+                session_id=session_id,
+                stage="dynamic_suggestions_fallback",
                 model=self.model,
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=0.7,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+                call_identifier="dynamic_suggestions",
+            ) as lf_gen:
+                try:
+                    chat_completion = await self.client.chat.completions.create(
+                        model=self.model,
+                        messages=[
+                            {"role": "user", "content": prompt}
+                        ],
+                        temperature=0.7,
+                        response_format={"type": "json_object"}
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[CopilotEngine] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:
@@ -490,15 +566,37 @@ Rules:
         try:
             req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
+            with langfuse_service.observe_generation(
+                name="static_questions_fallback",
+                session_id=session_id,
+                stage="static_questions_fallback",
                 model=self.model,
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=0.7,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+                call_identifier="static_questions",
+            ) as lf_gen:
+                try:
+                    chat_completion = await self.client.chat.completions.create(
+                        model=self.model,
+                        messages=[
+                            {"role": "user", "content": prompt}
+                        ],
+                        temperature=0.7,
+                        response_format={"type": "json_object"}
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[CopilotEngine] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:

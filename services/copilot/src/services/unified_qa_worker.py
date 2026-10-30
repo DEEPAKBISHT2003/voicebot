@@ -10,6 +10,7 @@ from loguru import logger
 from services.copilot.src.core.config import Settings
 from datetime import datetime, timezone
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 
 def clean_json_loads(text: str) -> dict:
@@ -501,18 +502,40 @@ Return ONLY valid JSON matching this exact structure:
         try:
             req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    messages=[
-                        {"role": "user", "content": prompt}
-                    ],
-                    model=self.model,
-                    temperature=0.2,
-                    response_format={"type": "json_object"}
-                ),
-                timeout=timeout
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+            with langfuse_service.observe_generation(
+                name="unified_qa",
+                session_id=session_id,
+                stage="unified_qa",
+                model=self.model,
+                call_identifier=call_identifier or "unified_qa",
+            ) as lf_gen:
+                try:
+                    chat_completion = await asyncio.wait_for(
+                        self.client.chat.completions.create(
+                            messages=[
+                                {"role": "user", "content": prompt}
+                            ],
+                            model=self.model,
+                            temperature=0.2,
+                            response_format={"type": "json_object"}
+                        ),
+                        timeout=timeout
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[UnifiedQAWorker] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:

@@ -7,6 +7,7 @@ from loguru import logger
 from typing import List, Dict, Any, Optional, Union
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 
 def clean_json_loads(text: str) -> dict:
@@ -88,14 +89,36 @@ Respond ONLY with valid JSON.
         try:
             req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await self.client.chat.completions.create(
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
+            with langfuse_service.observe_generation(
+                name="conversation_intelligence",
+                session_id=session_id,
+                stage="intelligence",
                 model=self.model,
-                response_format={"type": "json_object"}
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+                call_identifier="intelligence_analysis",
+            ) as lf_gen:
+                try:
+                    chat_completion = await self.client.chat.completions.create(
+                        messages=[
+                            {"role": "user", "content": prompt}
+                        ],
+                        model=self.model,
+                        response_format={"type": "json_object"}
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[IntelligenceEngine] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:

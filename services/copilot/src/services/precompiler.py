@@ -11,6 +11,7 @@ from services.copilot.src.core.config import Settings
 
 import time
 from services.copilot.src.services.usage_service import usage_service
+from services.copilot.src.services.langfuse_service import langfuse_service
 
 
 def clean_json_loads(text: str) -> dict:
@@ -215,16 +216,38 @@ Respond ONLY with valid JSON. Do not include markdown fences or extraneous comme
             logger.info(f"[PreCompiler] Submitting consolidated pre-compilation request for session {session_id}...")
             req_time = datetime.datetime.now(datetime.timezone.utc)
             t0 = time.monotonic()
-            chat_completion = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    messages=[{"role": "user", "content": prompt}],
-                    model=self.model,
-                    response_format={"type": "json_object"},
-                    temperature=0.2
-                ),
-                timeout=30.0
-            )
-            duration_ms = int((time.monotonic() - t0) * 1000)
+            with langfuse_service.observe_generation(
+                name="precompiler",
+                session_id=session_id,
+                stage="precompiler",
+                model=self.model,
+                call_identifier="precompiler",
+            ) as lf_gen:
+                try:
+                    chat_completion = await asyncio.wait_for(
+                        self.client.chat.completions.create(
+                            messages=[{"role": "user", "content": prompt}],
+                            model=self.model,
+                            response_format={"type": "json_object"},
+                            temperature=0.2
+                        ),
+                        timeout=30.0
+                    )
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    try:
+                        lf_gen.record_completion(
+                            completion=chat_completion,
+                            request_time=req_time,
+                            duration_ms=duration_ms,
+                        )
+                    except Exception as lf_rec_err:
+                        logger.warning(f"[PreCompiler] Failed to record completion in Langfuse: {lf_rec_err}")
+                except Exception as api_err:
+                    try:
+                        lf_gen.record_error(api_err)
+                    except Exception:
+                        pass
+                    raise
 
             if hasattr(chat_completion, "usage") and chat_completion.usage:
                 try:
