@@ -48,3 +48,20 @@ export interface SessionStatusResponse {
   transcript: TranscriptEntry[];
   custom_prompt?: string;
 }
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  page: number;
+  limit: number;
+  total: number;
+  total_pages: number;
+}
+
+export type PaginatedInterviewsResponse = PaginatedResponse<InterviewSession>;
+
+export interface ListInterviewsParams {
+  page?: number;
+  limit?: number;
+  search?: string;
+}
+

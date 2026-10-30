@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import {
   Search,
   FileAudio,
@@ -10,10 +10,13 @@ import {
   FolderOpen,
   Briefcase,
   ExternalLink,
-  Award
+  Award,
+  ChevronLeft,
+  ChevronRight,
+  X,
 } from 'lucide-react';
 import { listInterviews, getRecordingUrl, getResumeUrl } from '../api/interview';
-import type { InterviewSession } from '../types';
+import type { InterviewSession, PaginatedInterviewsResponse } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
@@ -375,16 +378,74 @@ export const InterviewsList: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedSession, setSelectedSession] = useState<InterviewSession | null>(null);
 
+  // Debounce search query by 300ms and synchronize currentPage reset in the same tick
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      const trimmed = searchQuery.trim();
+      setDebouncedSearch((prev) => {
+        if (prev !== trimmed) {
+          setCurrentPage(1);
+          return trimmed;
+        }
+        return prev;
+      });
+    }, 300);
+    return () => clearTimeout(handler);
+  }, [searchQuery]);
+
+  const handlePageSizeChange = (newSize: number) => {
+    setPageSize(newSize);
+    setCurrentPage(1);
+  };
+
   // Load interviews using TanStack Query
-  const { data: sessions = [], isLoading, error } = useQuery<InterviewSession[]>({
-    queryKey: ['interviews'],
-    queryFn: listInterviews,
-    refetchInterval: 30000, // refresh every 30s to check for updates
-    staleTime: 10000, // consider fresh for 10s
+  const {
+    data: paginationData,
+    isLoading,
+    isFetching,
+    isPlaceholderData,
+    error,
+    refetch,
+  } = useQuery<PaginatedInterviewsResponse>({
+    queryKey: ['interviews', currentPage, pageSize, debouncedSearch],
+    queryFn: () =>
+      listInterviews({
+        page: currentPage,
+        limit: pageSize,
+        search: debouncedSearch || undefined,
+      }),
+    refetchInterval: 10000, // 10-second polling interval
+    staleTime: 10000,
+    placeholderData: keepPreviousData,
   });
+
+  // Extract sessions safely supporting both paginated envelope and legacy array fallback
+  const sessions: InterviewSession[] = Array.isArray(paginationData)
+    ? paginationData
+    : (paginationData?.items || []);
+
+  const total = paginationData?.total ?? sessions.length;
+  const totalPages = paginationData?.total_pages ?? (total > 0 ? Math.ceil(total / pageSize) : 0);
+
+  // Prevent placeholder data from a previous page being labeled as belonging to the newly requested page
+  const displayedPage = isPlaceholderData && paginationData?.page
+    ? paginationData.page
+    : currentPage;
+
+  // If a search or deletion results in fewer pages than current page, recover safely
+  useEffect(() => {
+    if (totalPages === 0 && currentPage !== 1) {
+      setCurrentPage(1);
+    } else if (totalPages > 0 && currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [totalPages, currentPage]);
 
   const formatDate = (isoString: string | null): string => {
     if (!isoString) return 'Date unknown';
@@ -422,17 +483,6 @@ export const InterviewsList: React.FC = () => {
     }
   };
 
-  // Filter records
-  const filteredSessions = sessions.filter((session) => {
-    const candidate = (session.candidate_name || extractCandidateName(session.resume)).toLowerCase();
-    const id = session.session_id.toLowerCase();
-    const interviewerInfo = getInterviewerDisplayName(session);
-    const interviewer = interviewerInfo.isDetected ? interviewerInfo.name.toLowerCase() : '';
-    const organizer = (session.organizer_email || session.organizer || '').toLowerCase();
-    const query = searchQuery.toLowerCase();
-    return candidate.includes(query) || id.includes(query) || interviewer.includes(query) || organizer.includes(query);
-  });
-
   return (
     <div className="space-y-6">
       {/* Header section */}
@@ -467,8 +517,22 @@ export const InterviewsList: React.FC = () => {
             placeholder="Search by candidate, session ID, interviewer, or organizer..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="flex h-10 w-full rounded-lg border border-border-gray bg-white pl-9 pr-3 py-2 text-sm text-primary placeholder:text-muted-gray focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            className="flex h-10 w-full rounded-lg border border-border-gray bg-white pl-9 pr-8 py-2 text-sm text-primary placeholder:text-muted-gray focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setDebouncedSearch('');
+                setCurrentPage(1);
+              }}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-gray hover:text-primary p-0.5 rounded cursor-pointer"
+              aria-label="Clear search"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -483,40 +547,49 @@ export const InterviewsList: React.FC = () => {
             </Card>
           ))}
         </div>
-      ) : error ? (
+      ) : error && !paginationData ? (
         <div className="p-6 text-center border border-red-200 bg-red-50 rounded-lg text-sm text-red-700">
           Failed to fetch session records. Please verify the backend is running.
         </div>
-      ) : filteredSessions.length === 0 ? (
+      ) : sessions.length === 0 ? (
         <EmptyState
-          title={searchQuery ? 'No matching records' : 'No meeting sessions'}
+          title={debouncedSearch ? 'No matching records' : 'No meeting sessions'}
           description={
-            searchQuery
-              ? `We couldn't find any session matching "${searchQuery}". Try adjusting your keywords.`
+            debouncedSearch
+              ? `We couldn't find any session matching "${debouncedSearch}". Try adjusting your keywords.`
               : isAdmin
               ? 'No meeting observer sessions have been recorded yet.'
               : 'You haven\'t launched any meeting observer sessions yet. Launch one to see it listed here.'
           }
-          actionLabel={searchQuery ? undefined : 'Launch Meeting Observer'}
-          onAction={searchQuery ? undefined : () => navigate('/meeting-observer')}
+          actionLabel={debouncedSearch ? undefined : 'Launch Meeting Observer'}
+          onAction={debouncedSearch ? undefined : () => navigate('/meeting-observer')}
           icon={<FolderOpen className="h-6 w-6" />}
         />
       ) : (
-        <div className="border border-border-gray rounded-lg overflow-hidden bg-white">
-          <table className="w-full text-left border-collapse table-fixed">
-            <thead>
-              <tr className="border-b border-border-gray bg-secondary text-xs font-semibold text-primary">
-                <th className="px-3 py-3 w-[16%] whitespace-nowrap">Candidate Name</th>
-                <th className="px-2 py-3 w-[9%] whitespace-nowrap">Session ID</th>
-                <th className="px-3 py-3 w-[14%] whitespace-nowrap">Interviewer</th>
-                <th className="px-3 py-3 w-[16%] whitespace-nowrap">Organizer</th>
-                <th className="px-3 py-3 w-[12%] whitespace-nowrap">Date & Time</th>
-                <th className="px-2.5 py-3 w-[12%] whitespace-nowrap">Status</th>
-                <th className="px-3 py-3 w-[21%] text-right whitespace-nowrap">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y border-border-gray text-sm">
-              {filteredSessions.map((session) => {
+        <div className="space-y-4">
+          {error && paginationData && (
+            <div className="p-3 text-xs bg-red-50 text-red-700 border border-red-200 rounded-lg flex items-center justify-between">
+              <span>Failed to refresh records. Showing previously cached data.</span>
+              <Button variant="outline" size="sm" onClick={() => refetch()} className="h-6 text-xs px-2">
+                Retry
+              </Button>
+            </div>
+          )}
+          <div className={`border border-border-gray rounded-lg overflow-hidden bg-white ${isFetching && isPlaceholderData ? 'opacity-70 transition-opacity' : ''}`}>
+            <table className="w-full text-left border-collapse table-fixed">
+              <thead>
+                <tr className="border-b border-border-gray bg-secondary text-xs font-semibold text-primary">
+                  <th className="px-3 py-3 w-[16%] whitespace-nowrap">Candidate Name</th>
+                  <th className="px-2 py-3 w-[9%] whitespace-nowrap">Session ID</th>
+                  <th className="px-3 py-3 w-[14%] whitespace-nowrap">Interviewer</th>
+                  <th className="px-3 py-3 w-[16%] whitespace-nowrap">Organizer</th>
+                  <th className="px-3 py-3 w-[12%] whitespace-nowrap">Date & Time</th>
+                  <th className="px-2.5 py-3 w-[12%] whitespace-nowrap">Status</th>
+                  <th className="px-3 py-3 w-[21%] text-right whitespace-nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y border-border-gray text-sm">
+                {sessions.map((session) => {
                 const interviewerInfo = getInterviewerDisplayName(session);
                 const { date, time } = formatDateTimeParts(session.timestamp);
                 return (
@@ -596,6 +669,69 @@ export const InterviewsList: React.FC = () => {
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Controls */}
+        {total > 0 && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 py-3 px-1 border-t border-border-gray text-xs text-muted-gray">
+            <div className="flex items-center gap-4">
+              <span>
+                Showing <span className="font-medium text-primary">{Math.min((displayedPage - 1) * pageSize + 1, total)}</span> to{' '}
+                <span className="font-medium text-primary">{Math.min(displayedPage * pageSize, total)}</span> of{' '}
+                <span className="font-medium text-primary">{total}</span> interviews
+              </span>
+
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="page-size-select" className="text-muted-gray">Per page:</label>
+                <select
+                  id="page-size-select"
+                  value={pageSize}
+                  onChange={(e) => handlePageSizeChange(Number(e.target.value))}
+                  className="h-8 rounded-md border border-border-gray bg-white px-2 py-1 text-xs text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
+                >
+                  <option value={10}>10</option>
+                  <option value={20}>20</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="mr-2">
+                Page <span className="font-medium text-primary">{displayedPage}</span> of{' '}
+                <span className="font-medium text-primary">{Math.max(totalPages, 1)}</span>
+                {isFetching && isPlaceholderData && (
+                  <span className="ml-1.5 text-xs text-muted-gray italic">(Loading...)</span>
+                )}
+              </span>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
+                disabled={currentPage <= 1 || isFetching}
+                className="h-8 px-2.5"
+                aria-label="Previous Page"
+              >
+                <ChevronLeft className="h-4 w-4 mr-1" />
+                Previous
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
+                disabled={currentPage >= totalPages || totalPages === 0 || isFetching}
+                className="h-8 px-2.5"
+                aria-label="Next Page"
+              >
+                Next
+                <ChevronRight className="h-4 w-4 ml-1" />
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
       )}
 
       {/* Transcript Detail Modal */}

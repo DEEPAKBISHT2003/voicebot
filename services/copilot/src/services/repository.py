@@ -320,24 +320,146 @@ class CopilotRepository:
             "service_off": is_service_off
         }
 
-    async def list_sessions(
+    def _build_filtered_query(
         self,
-        limit: Optional[int] = None,
         user_id: Optional[str] = None,
         is_admin: bool = False,
-        organizer_email: Optional[str] = None
-    ) -> List[dict]:
-        # Fetch session details ordered by timestamp with RBAC
+        organizer_email: Optional[str] = None,
+        search: Optional[str] = None,
+    ):
+        """Constructs an optimized Tortoise ORM query with RBAC and search filters for CopilotSessionModel."""
+        from tortoise.expressions import Q
         query = CopilotSessionModel.all()
+
         if not is_admin:
-            from tortoise.expressions import Q
             cond = Q()
             if user_id:
                 cond |= Q(user_id=user_id)
             if organizer_email:
                 cond |= Q(organizer_email=organizer_email)
             query = query.filter(cond)
-        query = query.order_by("-timestamp")
+
+        if search and search.strip():
+            term = search.strip()
+            search_cond = (
+                Q(candidate_name__icontains=term) |
+                Q(interviewer__icontains=term) |
+                Q(organizer_email__icontains=term) |
+                Q(resume__icontains=term)
+            )
+            try:
+                val_uuid = uuid.UUID(term)
+                search_cond |= Q(session_id=val_uuid)
+            except ValueError:
+                try:
+                    from tortoise import Tortoise
+                    conn = Tortoise.get_connection("default")
+                    if getattr(conn.capabilities, "dialect", "") == "sqlite":
+                        search_cond |= Q(session_id__icontains=term)
+                except Exception:
+                    pass
+            query = query.filter(search_cond)
+
+        return query
+
+    async def count_sessions(
+        self,
+        user_id: Optional[str] = None,
+        is_admin: bool = False,
+        organizer_email: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> int:
+        """Database-level COUNT query with authorization and search filters applied."""
+        query = self._build_filtered_query(
+            user_id=user_id,
+            is_admin=is_admin,
+            organizer_email=organizer_email,
+            search=search,
+        )
+        return await query.count()
+
+    async def list_session_keys_filtered(
+        self,
+        user_id: Optional[str] = None,
+        is_admin: bool = False,
+        organizer_email: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> List[dict]:
+        """
+        Lightweight index/key scan: selects ONLY session_id and timestamp.
+        Avoids reading large text/JSON columns (resume, jd, transcript, final_report).
+        Orders by timestamp descending with session_id as deterministic tie-breaker.
+        """
+        query = self._build_filtered_query(
+            user_id=user_id,
+            is_admin=is_admin,
+            organizer_email=organizer_email,
+            search=search,
+        )
+        rows = await query.order_by("-timestamp", "-session_id").values("session_id", "timestamp")
+        return [
+            {
+                "session_id": str(r["session_id"]),
+                "timestamp": r["timestamp"].isoformat() if r.get("timestamp") else None
+            }
+            for r in rows
+        ]
+
+    async def load_sessions_by_ids(self, session_ids: List[str]) -> Dict[str, dict]:
+        """
+        Loads full session records ONLY for the requested page of session IDs.
+        """
+        if not session_ids:
+            return {}
+        uuid_list = []
+        for sid in session_ids:
+            try:
+                uuid_list.append(uuid.UUID(str(sid)))
+            except ValueError:
+                pass
+        if not uuid_list:
+            return {}
+        sessions = await CopilotSessionModel.filter(session_id__in=uuid_list)
+        return {
+            str(s.session_id): {
+                "session_id": str(s.session_id),
+                "timestamp": s.timestamp.isoformat() if s.timestamp else None,
+                "user_id": str(s.user_id) if getattr(s, "user_id", None) else None,
+                "organizer_email": getattr(s, "organizer_email", None),
+                "organizer": getattr(s, "organizer_email", None),
+                "interviewer": getattr(s, "interviewer", None),
+                "candidate_name": getattr(s, "candidate_name", None),
+                "jd": s.jd,
+                "resume": s.resume,
+                "custom_prompt": s.custom_prompt,
+                "transcript": s.transcript,
+                "final_report": s.final_report,
+                "meeting_started_at": s.meeting_started_at.isoformat() if s.meeting_started_at else None,
+                "meeting_ended_at": s.meeting_ended_at.isoformat() if s.meeting_ended_at else None,
+                "meeting_duration_seconds": s.meeting_duration_seconds,
+            }
+            for s in sessions
+        }
+
+    async def list_sessions(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        user_id: Optional[str] = None,
+        is_admin: bool = False,
+        organizer_email: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> List[dict]:
+        # Fetch session details ordered by timestamp descending and session_id tie-breaker
+        query = self._build_filtered_query(
+            user_id=user_id,
+            is_admin=is_admin,
+            organizer_email=organizer_email,
+            search=search,
+        )
+        query = query.order_by("-timestamp", "-session_id")
+        if offset and offset > 0:
+            query = query.offset(offset)
         if limit is not None and limit > 0:
             query = query.limit(limit)
         sessions = await query
