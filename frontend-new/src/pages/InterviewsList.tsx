@@ -379,7 +379,7 @@ export const InterviewsList: React.FC = () => {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const pageSize = 20;
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedSession, setSelectedSession] = useState<InterviewSession | null>(null);
@@ -399,10 +399,6 @@ export const InterviewsList: React.FC = () => {
     return () => clearTimeout(handler);
   }, [searchQuery]);
 
-  const handlePageSizeChange = (newSize: number) => {
-    setPageSize(newSize);
-    setCurrentPage(1);
-  };
 
   // Load interviews using TanStack Query
   const {
@@ -673,27 +669,12 @@ export const InterviewsList: React.FC = () => {
         {/* Pagination Controls */}
         {total > 0 && (
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 py-3 px-1 border-t border-border-gray text-xs text-muted-gray">
-            <div className="flex items-center gap-4">
+            <div>
               <span>
                 Showing <span className="font-medium text-primary">{Math.min((displayedPage - 1) * pageSize + 1, total)}</span> to{' '}
                 <span className="font-medium text-primary">{Math.min(displayedPage * pageSize, total)}</span> of{' '}
                 <span className="font-medium text-primary">{total}</span> interviews
               </span>
-
-              <div className="flex items-center gap-1.5">
-                <label htmlFor="page-size-select" className="text-muted-gray">Per page:</label>
-                <select
-                  id="page-size-select"
-                  value={pageSize}
-                  onChange={(e) => handlePageSizeChange(Number(e.target.value))}
-                  className="h-8 rounded-md border border-border-gray bg-white px-2 py-1 text-xs text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
-                >
-                  <option value={10}>10</option>
-                  <option value={20}>20</option>
-                  <option value={50}>50</option>
-                  <option value={100}>100</option>
-                </select>
-              </div>
             </div>
 
             <div className="flex items-center gap-2">
