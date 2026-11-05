@@ -416,8 +416,8 @@ SECTION 3: REAL-TIME ASSISTANCE
 ────────────────────────────────────────────────────────────────
 SECTION 4: DYNAMIC QUESTION SUGGESTIONS
 - Provide up to 2 next question suggestions for the interviewer:
-  - Suggestion 1 (JD + Resume based): Explores an important requirement from JD or project from Resume not yet covered.
-  - Suggestion 2 (Conversation follow-up based): Probes deeper into what the candidate just claimed in their answer.
+  - Suggestion 1 (Conversation follow-up based): Probes deeper into what the candidate just claimed in their answer.
+  - Suggestion 2 (JD + Resume based): Explores an important requirement from JD or project from Resume not yet covered.
 - Follow-Up Conversational Style Rules:
   * Sound like a real interviewer: Use natural, direct, spoken English appropriate for a live technical interview.
   * Ask ONE question at a time: Never combine multiple independent questions into one suggestion using "and", "also", or sequences of question marks. Each suggestion must have one primary question and clear conversational intent.
@@ -463,8 +463,8 @@ Return ONLY valid JSON matching this exact structure:
     "current_candidate_understanding": "..."
   }},
   "suggestions": [
-    "<Suggestion 1: JD+Resume>",
-    "<Suggestion 2: Follow-up to answer>"
+    "<Suggestion 1: Follow-up to candidate answer>",
+    "<Suggestion 2: JD+Resume exploration>"
   ]
 }}
 """

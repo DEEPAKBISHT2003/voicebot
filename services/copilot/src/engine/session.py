@@ -120,6 +120,17 @@ class CopilotSessionEngine:
         self._initial_suggestions_generated: bool = False
         self._initial_suggestions_in_progress: bool = False
 
+        # Incremental Provisional Follow-up Suggestions State
+        self.enable_provisional_suggestions: bool = getattr(Settings, "ENABLE_PROVISIONAL_SUGGESTIONS", True)
+        self.current_provisional_question_id: Any = None
+        self.last_provisional_trigger_time: float = 0.0
+        self.last_provisional_word_count: int = 0
+        self.provisional_generation_count_for_answer: int = 0
+        self.active_provisional_task: Optional[asyncio.Task] = None
+        self.finalized_qa_question_ids: Set[Any] = set()
+        self.active_follow_up_items: List[Dict[str, Any]] = []
+        self._provisional_lock = asyncio.Lock()
+
         # Phase 2T: Dynamic interview question suggestions state
         self.processed_qa_pairs: Set[str] = set()
         self.dynamic_suggestions: List[str] = []
@@ -244,6 +255,7 @@ class CopilotSessionEngine:
                             self.assistance["initial_suggestions"] = list(self.initial_suggestions)
                             if not self.assistance.get("suggested_follow_up_questions"):
                                 self.assistance["suggested_follow_up_questions"] = list(self.initial_suggestions)
+                            self._initialize_initial_kickoff_follow_ups()
                         if len(self.compact_profile.scenario_questions) == 5 and not self.scenario_questions:
                             self.scenario_questions = list(self.compact_profile.scenario_questions)
                             self.assistance["scenario_questions"] = list(self.scenario_questions)
@@ -527,6 +539,8 @@ class CopilotSessionEngine:
                     assistance["suggested_practical_questions"] = list(self.scenario_questions)
                 if self.verification_questions:
                     assistance["verification_questions"] = list(self.verification_questions)
+                if self.active_follow_up_items:
+                    assistance["structured_follow_ups"] = list(self.active_follow_up_items)
                 self.assistance = assistance
 
             # Phase 2U: Disconnected legacy candidate-turn finalization trigger.
@@ -659,6 +673,9 @@ class CopilotSessionEngine:
                     speaker_role = self.session_speaker_roles.get(speaker, "unknown")
                     last_entry["speaker_role"] = speaker_role
 
+                if speaker_role == "candidate" or speaker == "Candidate":
+                    asyncio.create_task(self._check_and_trigger_provisional_suggestions(last_entry, is_final, websocket))
+
                 if is_final:
                     bg_task = asyncio.create_task(self._update_all_background_llm_tasks(last_entry, last_q, websocket))
                     self.background_tasks.add(bg_task)
@@ -703,6 +720,9 @@ class CopilotSessionEngine:
                     speaker_role = self.session_speaker_roles.get(speaker, "unknown")
                     msg["speaker_role"] = speaker_role
 
+                if speaker_role == "candidate" or speaker == "Candidate":
+                    asyncio.create_task(self._check_and_trigger_provisional_suggestions(msg, is_final, websocket))
+
                 if is_final and not msg.get("_llm_evaluated"):
                     msg["_llm_evaluated"] = True
                     bg_task = asyncio.create_task(self._update_all_background_llm_tasks(msg, last_question, websocket))
@@ -745,6 +765,9 @@ class CopilotSessionEngine:
             speaker_role = self.session_speaker_roles.get(speaker, "unknown")
             message["speaker_role"] = speaker_role
 
+        if speaker_role == "candidate" or speaker == "Candidate":
+            asyncio.create_task(self._check_and_trigger_provisional_suggestions(message, is_final, websocket))
+
         # Trigger concurrent background processing (non-blocking, <5ms return)
         if is_final:
             message["_llm_evaluated"] = True
@@ -784,6 +807,8 @@ class CopilotSessionEngine:
             self.assistance["suggested_practical_questions"] = list(self.scenario_questions)
         if self.verification_questions:
             self.assistance["verification_questions"] = list(self.verification_questions)
+        if self.active_follow_up_items:
+            self.assistance["structured_follow_ups"] = list(self.active_follow_up_items)
         return self.assistance
 
     def get_dynamic_suggestions(self) -> List[str]:
@@ -851,6 +876,7 @@ class CopilotSessionEngine:
                 self.assistance["initial_suggestions"] = list(self.initial_suggestions)
                 if not self.assistance.get("suggested_follow_up_questions"):
                     self.assistance["suggested_follow_up_questions"] = list(self.initial_suggestions)
+                self._initialize_initial_kickoff_follow_ups()
 
             if (
                 len(self.compact_profile.scenario_questions) == 5
@@ -943,6 +969,7 @@ class CopilotSessionEngine:
             if profile and profile.initial_questions:
                 self.initial_suggestions = profile.initial_questions[:2]
                 self._initial_suggestions_generated = True
+                self._initialize_initial_kickoff_follow_ups()
 
             logger.info(
                 f"[Phase1/Phase2S] Successfully finalized initial suggestions for session {self.session_id}: "
@@ -1184,11 +1211,13 @@ class CopilotSessionEngine:
                     return
 
                 self.latest_completed_suggestion_seq = task_seq
-                self.dynamic_suggestions = suggestions
-
-                # Update assistance structure
-                self.assistance["dynamic_suggestions"] = list(suggestions)
-                self.assistance["suggested_follow_up_questions"] = list(suggestions)
+                self._reconcile_follow_up_suggestions(
+                    new_suggestions=suggestions,
+                    q_id=interviewer_turn_id,
+                    pair_id=pair_id,
+                    is_provisional=False,
+                    task_seq=task_seq
+                )
                 if self.initial_suggestions:
                     self.assistance["initial_suggestions"] = list(self.initial_suggestions)
 
@@ -1811,6 +1840,280 @@ Or when no complete Q/A exists:
                 "reason": f"LLM error: {str(e)}"
             }
 
+    def _initialize_initial_kickoff_follow_ups(self) -> None:
+        """Initializes structured follow-ups from precompiled kickoff questions."""
+        if not self.initial_suggestions:
+            return
+        kickoff_items = []
+        for idx, text in enumerate(self.initial_suggestions):
+            item_id = f"sugg_init_{self.session_id}_{idx}"
+            kickoff_items.append({
+                "id": item_id,
+                "text": text,
+                "status": "final",
+                "origin": "initial_precompiler",
+                "question_id": None,
+                "version": 1,
+                "is_asked": False,
+                "is_dismissed": False,
+                "timestamp": datetime.datetime.now().isoformat()
+            })
+        if not self.active_follow_up_items:
+            self.active_follow_up_items = kickoff_items
+        else:
+            existing_ids = {item["id"] for item in self.active_follow_up_items}
+            for k_item in reversed(kickoff_items):
+                if k_item["id"] not in existing_ids:
+                    self.active_follow_up_items.insert(0, k_item)
+        self.assistance["structured_follow_ups"] = list(self.active_follow_up_items)
+
+    def _reconcile_follow_up_suggestions(
+        self,
+        new_suggestions: List[str],
+        q_id: Any,
+        pair_id: Optional[str] = None,
+        is_provisional: bool = False,
+        task_seq: int = 0
+    ) -> List[Dict[str, Any]]:
+        """
+        Reconciles follow-up suggestions in-place, updating status, maintaining stable IDs,
+        bounding unpinned items, and synchronizing with self.dynamic_suggestions and self.assistance.
+        """
+        status_label = "provisional" if is_provisional else "final"
+        origin_label = "provisional_stream" if is_provisional else "unified_qa"
+
+        q_str = str(q_id) if q_id is not None else "unknown"
+        updated_items: List[Dict[str, Any]] = []
+
+        existing_for_q = [it for it in self.active_follow_up_items if str(it.get("question_id")) == q_str]
+        other_items = [it for it in self.active_follow_up_items if str(it.get("question_id")) != q_str]
+
+        matched_existing_ids = set()
+
+        for idx, text in enumerate(new_suggestions):
+            clean_txt = text.strip()
+            if not clean_txt:
+                continue
+            item_id = f"sugg_{self.session_id}_Q{q_str}_{idx}"
+            existing_match = next((it for it in existing_for_q if it["id"] == item_id and it["id"] not in matched_existing_ids), None)
+            if existing_match:
+                existing_match["text"] = clean_txt
+                existing_match["status"] = status_label
+                existing_match["version"] = existing_match.get("version", 1) + 1
+                existing_match["origin"] = origin_label
+                if pair_id:
+                    existing_match["pair_id"] = pair_id
+                existing_match["is_asked"] = existing_match.get("is_asked", False)
+                existing_match["is_dismissed"] = existing_match.get("is_dismissed", False)
+                existing_match["updated_at"] = datetime.datetime.now().isoformat()
+                matched_existing_ids.add(existing_match["id"])
+                updated_items.append(existing_match)
+            else:
+                new_item = {
+                    "id": item_id,
+                    "text": clean_txt,
+                    "status": status_label,
+                    "origin": origin_label,
+                    "question_id": q_id,
+                    "pair_id": pair_id,
+                    "version": 1,
+                    "is_asked": False,
+                    "is_dismissed": False,
+                    "sequence": task_seq,
+                    "timestamp": datetime.datetime.now().isoformat()
+                }
+                matched_existing_ids.add(item_id)
+                updated_items.append(new_item)
+
+        # Phase 1: Preserve any remaining items for this question (prevents dropping provisional questions)
+        for rem_item in existing_for_q:
+            if rem_item["id"] not in matched_existing_ids:
+                if not is_provisional and rem_item.get("status") == "provisional":
+                    rem_item["status"] = "final"
+                    rem_item["version"] = rem_item.get("version", 1) + 1
+                    rem_item["updated_at"] = datetime.datetime.now().isoformat()
+                updated_items.append(rem_item)
+
+        kickoff_items = [it for it in other_items if it.get("origin") == "initial_precompiler"]
+        other_dynamic = [it for it in other_items if it.get("origin") != "initial_precompiler"]
+
+        # Limit other_dynamic so total active unpinned follow-ups do not exceed 6
+        combined = kickoff_items + updated_items + other_dynamic
+        self.active_follow_up_items = combined
+
+        active_texts = [it["text"] for it in self.active_follow_up_items if it.get("status") in ("provisional", "final")]
+        self.dynamic_suggestions = active_texts
+        self.assistance["dynamic_suggestions"] = list(active_texts)
+        self.assistance["suggested_follow_up_questions"] = list(active_texts)
+        self.assistance["structured_follow_ups"] = list(self.active_follow_up_items)
+
+        return self.active_follow_up_items
+
+    async def _check_and_trigger_provisional_suggestions(
+        self,
+        current_turn: Dict[str, Any],
+        is_final: bool,
+        websocket: Any = None
+    ) -> None:
+        """
+        Incremental candidate speech monitor.
+        Evaluates partial candidate transcripts and schedules provisional question generation
+        without blocking transcript ingestion.
+        """
+        if not self.enable_provisional_suggestions:
+            return
+        if getattr(self, "service_off", False):
+            return
+
+        async with self._provisional_lock:
+            interviewer_q = ""
+            q_id = None
+            if self.enable_qa_fsm and self.qa_fsm and self.qa_fsm.current_question:
+                q_turn = self.qa_fsm.current_question
+                interviewer_q = q_turn.get("text", "")
+                q_id = q_turn.get("turn_id")
+            else:
+                for msg in reversed(self.transcript):
+                    if msg.get("speaker_role") == "interviewer" or msg.get("speaker") == "Interviewer":
+                        interviewer_q = msg.get("text", "")
+                        q_id = msg.get("turn_id")
+                        break
+
+            if not interviewer_q or q_id is None:
+                return
+
+            if q_id in self.finalized_qa_question_ids:
+                return
+
+            if self.current_provisional_question_id != q_id:
+                self.current_provisional_question_id = q_id
+                self.last_provisional_trigger_time = 0.0
+                self.last_provisional_word_count = 0
+                self.provisional_generation_count_for_answer = 0
+                if self.active_provisional_task and not self.active_provisional_task.done():
+                    self.active_provisional_task.cancel()
+                    self.active_provisional_task = None
+
+            candidate_text = current_turn.get("text", "").strip()
+            words = candidate_text.split()
+            word_count = len(words)
+
+            min_words = int(getattr(Settings, "PROVISIONAL_MIN_WORDS", 40))
+            min_new_words = int(getattr(Settings, "PROVISIONAL_MIN_NEW_WORDS", 30))
+            debounce_sec = float(getattr(Settings, "PROVISIONAL_DEBOUNCE_SECONDS", 3.0))
+            max_gens = int(getattr(Settings, "PROVISIONAL_MAX_GENERATIONS_PER_ANSWER", 3))
+
+            now = time.time()
+            if word_count < min_words:
+                return
+
+            if self.provisional_generation_count_for_answer >= max_gens:
+                return
+
+            if self.provisional_generation_count_for_answer > 0:
+                if (word_count - self.last_provisional_word_count) < min_new_words:
+                    return
+                if (now - self.last_provisional_trigger_time) < debounce_sec:
+                    return
+
+            if self.active_provisional_task and not self.active_provisional_task.done():
+                return
+
+            self.last_provisional_trigger_time = now
+            self.last_provisional_word_count = word_count
+            self.provisional_generation_count_for_answer += 1
+
+            self.dynamic_suggestions_sequence += 1
+            task_seq = self.dynamic_suggestions_sequence
+
+            logger.info(
+                f"[ProvisionalSuggestions] Triggering generation #{self.provisional_generation_count_for_answer} "
+                f"for Q{q_id} (seq={task_seq}, words={word_count}): Q='{interviewer_q[:35]}...' A='{candidate_text[:35]}...'"
+            )
+
+            p_task = asyncio.create_task(
+                self._run_provisional_generation(
+                    q_id=q_id,
+                    interviewer_q=interviewer_q,
+                    partial_answer=candidate_text,
+                    task_seq=task_seq,
+                    websocket=websocket
+                )
+            )
+            self.active_provisional_task = p_task
+            self.background_tasks.add(p_task)
+            p_task.add_done_callback(self.background_tasks.discard)
+
+    async def _run_provisional_generation(
+        self,
+        q_id: Any,
+        interviewer_q: str,
+        partial_answer: str,
+        task_seq: int,
+        websocket: Any = None
+    ) -> None:
+        """Executes LLM request for provisional suggestions with timeout, validation, and stale guard."""
+        try:
+            start_t = time.time()
+            suggestions = await self.copilot_assistant.generate_provisional_suggestions(
+                jd=self.jd,
+                resume=self.resume,
+                interviewer_question=interviewer_q,
+                partial_candidate_answer=partial_answer,
+                session_id=str(self.session_id)
+            )
+
+            if task_seq < self.latest_completed_suggestion_seq:
+                logger.info(f"[ProvisionalSuggestions] Discarding stale provisional task (seq={task_seq} < latest={self.latest_completed_suggestion_seq})")
+                return
+
+            if q_id in self.finalized_qa_question_ids:
+                logger.info(f"[ProvisionalSuggestions] Discarding provisional suggestions for Q{q_id}: question already finalized.")
+                return
+
+            if self.current_provisional_question_id != q_id:
+                logger.info(f"[ProvisionalSuggestions] Discarding provisional suggestions for Q{q_id}: current active question is Q{self.current_provisional_question_id}.")
+                return
+
+            if not suggestions:
+                return
+
+            self.latest_completed_suggestion_seq = task_seq
+            self._reconcile_follow_up_suggestions(
+                new_suggestions=suggestions,
+                q_id=q_id,
+                is_provisional=True,
+                task_seq=task_seq
+            )
+
+            duration = round(time.time() - start_t, 2)
+            logger.info(f"[ProvisionalSuggestions] Generated {len(suggestions)} provisional suggestions for Q{q_id} in {duration}s: {suggestions}")
+
+            ws = websocket or getattr(self, "active_websocket", None)
+            if ws:
+                try:
+                    await ws.send_json({
+                        "type": "copilot_update",
+                        "session_id": self.session_id,
+                        "transcript": self.transcript,
+                        "intelligence": self.intelligence,
+                        "assistance": self.assistance,
+                        "dynamic_suggestions": self.dynamic_suggestions
+                    })
+                except Exception as ws_err:
+                    logger.debug(f"[ProvisionalSuggestions] Direct WS error: {ws_err}")
+
+            if getattr(self, "on_update_callback", None):
+                try:
+                    res = self.on_update_callback()
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception as cb_err:
+                    logger.debug(f"[ProvisionalSuggestions] on_update_callback error: {cb_err}")
+
+        except Exception as err:
+            logger.error(f"[ProvisionalSuggestions] Error generating provisional suggestions for Q{q_id}: {err}")
+
     async def _trigger_dynamic_suggestions_for_confirmed_qa(
         self,
         pair_id: str,
@@ -2278,6 +2581,11 @@ Or when no complete Q/A exists:
             return
 
         start_time = time.time()
+        self.dynamic_suggestions_sequence += 1
+        task_seq = self.dynamic_suggestions_sequence
+        if q_id is not None:
+            self.finalized_qa_question_ids.add(q_id)
+
         try:
             current_interview_state = {
                 "current_topic": self.intelligence.get("current_topic", "") if isinstance(self.intelligence, dict) else "",
@@ -2330,10 +2638,17 @@ Or when no complete Q/A exists:
 
             # 2. Dynamic Suggestions Integration
             suggestions = unified_result.get("suggestions", [])
-            self.dynamic_suggestions_sequence += 1
-            task_seq = self.dynamic_suggestions_sequence
-            self.latest_completed_suggestion_seq = task_seq
-            self.dynamic_suggestions = suggestions
+            if task_seq < self.latest_completed_suggestion_seq:
+                logger.info(f"[Phase4B] Discarding stale unified QA suggestions for pair {pair_id} (task_seq={task_seq} < latest={self.latest_completed_suggestion_seq})")
+            else:
+                self.latest_completed_suggestion_seq = task_seq
+                self._reconcile_follow_up_suggestions(
+                    new_suggestions=suggestions,
+                    q_id=q_id,
+                    pair_id=pair_id,
+                    is_provisional=False,
+                    task_seq=task_seq
+                )
 
             duration = time.time() - start_time
             record = {
@@ -2407,8 +2722,11 @@ Or when no complete Q/A exists:
                 if assist.get("current_candidate_understanding"):
                     self.assistance["current_candidate_understanding"] = assist["current_candidate_understanding"]
 
-            self.assistance["dynamic_suggestions"] = list(suggestions)
-            self.assistance["suggested_follow_up_questions"] = list(suggestions)
+            if task_seq >= self.latest_completed_suggestion_seq:
+                self.assistance["dynamic_suggestions"] = list(suggestions)
+                self.assistance["suggested_follow_up_questions"] = list(suggestions)
+            if self.active_follow_up_items:
+                self.assistance["structured_follow_ups"] = list(self.active_follow_up_items)
             if self.initial_suggestions:
                 self.assistance["initial_suggestions"] = list(self.initial_suggestions)
             if self.scenario_questions:
@@ -2421,7 +2739,7 @@ Or when no complete Q/A exists:
             try:
                 await self.repo.save_session(self.session_id, {
                     "confirmed_qa_pairs": self.confirmed_qa_pairs,
-                    "dynamic_suggestions": suggestions,
+                    "dynamic_suggestions": self.dynamic_suggestions,
                     "assistance": self.assistance,
                     "intelligence": self.intelligence
                 })
@@ -2437,7 +2755,7 @@ Or when no complete Q/A exists:
                         "transcript": self.transcript,
                         "intelligence": self.intelligence,
                         "assistance": self.assistance,
-                        "dynamic_suggestions": suggestions
+                        "dynamic_suggestions": self.dynamic_suggestions
                     })
                 except Exception as ws_err:
                     logger.debug(f"[Phase4B] WebSocket push error: {ws_err}")

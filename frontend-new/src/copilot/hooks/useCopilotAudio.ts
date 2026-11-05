@@ -142,6 +142,7 @@ export interface CopilotIntelligence {
 export interface CopilotAssistance {
   initial_suggestions?: string[];
   dynamic_suggestions?: string[];
+  structured_follow_ups?: CopilotStructuredFollowUp[];
   scenario_questions?: string[];
   suggested_follow_up_questions: string[];
   suggested_practical_questions: string[];
@@ -152,12 +153,29 @@ export interface CopilotAssistance {
   current_candidate_understanding: string;
 }
 
+export interface CopilotStructuredFollowUp {
+  id: string;
+  text: string;
+  status?: 'provisional' | 'final' | 'superseded';
+  origin?: string;
+  question_id?: any;
+  pair_id?: string;
+  version?: number;
+  is_asked?: boolean;
+  is_dismissed?: boolean;
+  timestamp?: string;
+}
+
 export interface CopilotQuestionItem {
   id: string;
   type: 'Follow-up' | 'Verification' | 'Scenario';
   text: string;
   isPinned: boolean;
   timestamp: number;
+  status?: 'provisional' | 'final' | 'superseded';
+  version?: number;
+  isAsked?: boolean;
+  isDismissed?: boolean;
 }
 
 export interface PreviousAnswerEvaluation {
@@ -181,6 +199,195 @@ export interface InterviewReadinessState {
   firstCaptionTimestamp: number | null;
   lastCaptionTime: number | null;
 }
+
+export const reconcileQuestions = (
+  prev: CopilotQuestionItem[],
+  assist: CopilotAssistance
+): CopilotQuestionItem[] => {
+      const existingFollowUps = prev.filter((q) => q.type === 'Follow-up');
+
+      let reconciledFollowUps: CopilotQuestionItem[] = [];
+
+      // Check if structured_follow_ups are provided by the backend
+      if (Array.isArray(assist.structured_follow_ups) && assist.structured_follow_ups.length > 0) {
+        const itemMap = new Map<string, CopilotQuestionItem>();
+        existingFollowUps.forEach((q) => itemMap.set(q.id, q));
+
+        assist.structured_follow_ups.forEach((s) => {
+          if (s.status === 'superseded') return;
+          const prevItem = itemMap.get(s.id);
+          if (prevItem) {
+            itemMap.set(s.id, {
+              ...prevItem,
+              text: s.text,
+              status: s.status || 'final',
+              version: s.version ?? prevItem.version ?? 1,
+              isAsked: prevItem.isAsked || Boolean(s.is_asked),
+              isDismissed: prevItem.isDismissed || Boolean(s.is_dismissed),
+            });
+          } else {
+            // Also check by text match in case it was created via legacy list earlier
+            const textMatch = existingFollowUps.find(
+              (ef) => ef.text.trim().toLowerCase() === s.text.trim().toLowerCase()
+            );
+            if (textMatch) {
+              itemMap.delete(textMatch.id);
+              itemMap.set(s.id, {
+                ...textMatch,
+                id: s.id,
+                text: s.text,
+                status: s.status || 'final',
+                version: s.version ?? textMatch.version ?? 1,
+                isAsked: textMatch.isAsked || Boolean(s.is_asked),
+                isDismissed: textMatch.isDismissed || Boolean(s.is_dismissed),
+              });
+            } else {
+              itemMap.set(s.id, {
+                id: s.id,
+                type: 'Follow-up',
+                text: s.text,
+                isPinned: false,
+                timestamp: Date.now(),
+                status: s.status || 'final',
+                version: s.version ?? 1,
+                isAsked: Boolean(s.is_asked),
+                isDismissed: Boolean(s.is_dismissed),
+              });
+            }
+          }
+        });
+
+        // Retain order from structured_follow_ups, plus any pinned questions not in list
+        const orderedList: CopilotQuestionItem[] = [];
+        const addedIds = new Set<string>();
+        const addedTexts = new Set<string>();
+
+        assist.structured_follow_ups.forEach((s) => {
+          if (s.status === 'superseded') return;
+          const it = itemMap.get(s.id);
+          if (it && !addedIds.has(it.id)) {
+            orderedList.push(it);
+            addedIds.add(it.id);
+            addedTexts.add(it.text.trim().toLowerCase());
+          }
+        });
+
+        // Add any previously pinned items that were not matched by ID or text
+        existingFollowUps.forEach((ef) => {
+          const efKey = ef.text.trim().toLowerCase();
+          if (ef.isPinned && !addedIds.has(ef.id) && !addedTexts.has(efKey)) {
+            orderedList.push(ef);
+            addedIds.add(ef.id);
+            addedTexts.add(efKey);
+          }
+        });
+
+        // Retain all unpinned follow-ups without discarding earlier questions.
+        // Prioritize dynamic follow-up suggestions before static kickoff suggestions.
+        const pinned = orderedList.filter((q) => q.isPinned);
+        const unpinned = orderedList.filter((q) => !q.isPinned);
+        const dynamicUnpinned = unpinned.filter((q) => !q.id.startsWith('sugg_init_'));
+        const kickoffUnpinned = unpinned.filter((q) => q.id.startsWith('sugg_init_'));
+        reconciledFollowUps = [...pinned, ...dynamicUnpinned, ...kickoffUnpinned];
+      } else {
+        // Fallback to legacy string array processing
+        const existingFollowUpTexts = new Set(
+          existingFollowUps.map((q) => q.text.trim().toLowerCase())
+        );
+        const newFollowUps: CopilotQuestionItem[] = [];
+
+        const addFollowUps = (list: string[] | undefined) => {
+          if (!Array.isArray(list)) return;
+          list.forEach((text) => {
+            const trimmed = text.trim();
+            if (trimmed && !existingFollowUpTexts.has(trimmed.toLowerCase())) {
+              existingFollowUpTexts.add(trimmed.toLowerCase());
+              newFollowUps.push({
+                id: `Follow-up-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+                type: 'Follow-up',
+                text: trimmed,
+                isPinned: false,
+                timestamp: Date.now(),
+                status: 'final',
+                version: 1
+              });
+            }
+          });
+        };
+
+        addFollowUps(assist.initial_suggestions);
+        addFollowUps(assist.dynamic_suggestions);
+        addFollowUps(assist.suggested_follow_up_questions);
+
+        const combined = [...existingFollowUps, ...newFollowUps];
+        const pinned = combined.filter((q) => q.isPinned);
+        const unpinned = combined.filter((q) => !q.isPinned);
+        reconciledFollowUps = [...pinned, ...unpinned];
+      }
+
+      const currentFollowUps = reconciledFollowUps;
+
+      // 2. Verification questions (STATIC - exactly 5, locked once established)
+      const existingVerifications = prev.filter((q) => q.type === 'Verification');
+      let finalVerifications = existingVerifications;
+
+      if (existingVerifications.length !== 5 && Array.isArray(assist.verification_questions)) {
+        const validVerifs = assist.verification_questions
+          .map((t) => (typeof t === 'string' ? t.trim() : ''))
+          .filter(Boolean);
+        if (validVerifs.length === 5) {
+          const pinnedMap = new Map(existingVerifications.map((q) => [q.text.toLowerCase(), q.isPinned]));
+          finalVerifications = validVerifs.map((text, idx) => ({
+            id: existingVerifications[idx]?.id || `Verification-${idx}-${Date.now()}`,
+            type: 'Verification' as const,
+            text,
+            isPinned: pinnedMap.get(text.toLowerCase()) || false,
+            timestamp: existingVerifications[idx]?.timestamp || Date.now()
+          }));
+        }
+      }
+
+      // 3. Scenario questions (STATIC - exactly 5, locked once established)
+      const existingScenarios = prev.filter((q) => q.type === 'Scenario');
+      let finalScenarios = existingScenarios;
+
+      const rawScenarios = assist.scenario_questions || assist.suggested_practical_questions;
+      if (existingScenarios.length !== 5 && Array.isArray(rawScenarios)) {
+        const validScenarios = rawScenarios
+          .map((t) => (typeof t === 'string' ? t.trim() : ''))
+          .filter(Boolean);
+        if (validScenarios.length === 5) {
+          const pinnedMap = new Map(existingScenarios.map((q) => [q.text.toLowerCase(), q.isPinned]));
+          finalScenarios = validScenarios.map((text, idx) => ({
+            id: existingScenarios[idx]?.id || `Scenario-${idx}-${Date.now()}`,
+            type: 'Scenario' as const,
+            text,
+            isPinned: pinnedMap.get(text.toLowerCase()) || false,
+            timestamp: existingScenarios[idx]?.timestamp || Date.now()
+          }));
+        }
+      }
+
+      const combined = [...currentFollowUps, ...finalVerifications, ...finalScenarios];
+      // Quick identity check
+      if (
+        combined.length === prev.length &&
+        combined.every(
+          (item, i) =>
+            item.id === prev[i].id &&
+            item.text === prev[i].text &&
+            item.status === prev[i].status &&
+            item.isPinned === prev[i].isPinned &&
+            item.isAsked === prev[i].isAsked &&
+            item.isDismissed === prev[i].isDismissed &&
+            item.version === prev[i].version
+        )
+      ) {
+        return prev;
+      }
+
+      return combined;
+};
 
 export const useCopilotAudio = (sessionId: string | null) => {
   const [status, setStatus] = useState<CopilotConnectionStatus>('disconnected');
@@ -247,88 +454,7 @@ export const useCopilotAudio = (sessionId: string | null) => {
   };
 
   const processIncomingQuestions = (assist: CopilotAssistance) => {
-    setQuestions((prev) => {
-      // 1. Follow-up questions (DYNAMIC - append new questions as they arrive)
-      const existingFollowUpTexts = new Set(
-        prev.filter((q) => q.type === 'Follow-up').map((q) => q.text.trim().toLowerCase())
-      );
-      const newFollowUps: CopilotQuestionItem[] = [];
-
-      const addFollowUps = (list: string[] | undefined) => {
-        if (!Array.isArray(list)) return;
-        list.forEach((text) => {
-          const trimmed = text.trim();
-          if (trimmed && !existingFollowUpTexts.has(trimmed.toLowerCase())) {
-            existingFollowUpTexts.add(trimmed.toLowerCase());
-            newFollowUps.push({
-              id: `Follow-up-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-              type: 'Follow-up',
-              text: trimmed,
-              isPinned: false,
-              timestamp: Date.now()
-            });
-          }
-        });
-      };
-
-      addFollowUps(assist.initial_suggestions);
-      addFollowUps(assist.dynamic_suggestions);
-      addFollowUps(assist.suggested_follow_up_questions);
-
-      const currentFollowUps = [...prev.filter((q) => q.type === 'Follow-up'), ...newFollowUps];
-
-      // 2. Verification questions (STATIC - exactly 5, locked once established)
-      const existingVerifications = prev.filter((q) => q.type === 'Verification');
-      let finalVerifications = existingVerifications;
-
-      if (existingVerifications.length !== 5 && Array.isArray(assist.verification_questions)) {
-        const validVerifs = assist.verification_questions
-          .map((t) => (typeof t === 'string' ? t.trim() : ''))
-          .filter(Boolean);
-        if (validVerifs.length === 5) {
-          const pinnedMap = new Map(existingVerifications.map((q) => [q.text.toLowerCase(), q.isPinned]));
-          finalVerifications = validVerifs.map((text, idx) => ({
-            id: existingVerifications[idx]?.id || `Verification-${idx}-${Date.now()}`,
-            type: 'Verification' as const,
-            text,
-            isPinned: pinnedMap.get(text.toLowerCase()) || false,
-            timestamp: existingVerifications[idx]?.timestamp || Date.now()
-          }));
-        }
-      }
-
-      // 3. Scenario questions (STATIC - exactly 5, locked once established)
-      const existingScenarios = prev.filter((q) => q.type === 'Scenario');
-      let finalScenarios = existingScenarios;
-
-      const rawScenarios = assist.scenario_questions || assist.suggested_practical_questions;
-      if (existingScenarios.length !== 5 && Array.isArray(rawScenarios)) {
-        const validScenarios = rawScenarios
-          .map((t) => (typeof t === 'string' ? t.trim() : ''))
-          .filter(Boolean);
-        if (validScenarios.length === 5) {
-          const pinnedMap = new Map(existingScenarios.map((q) => [q.text.toLowerCase(), q.isPinned]));
-          finalScenarios = validScenarios.map((text, idx) => ({
-            id: existingScenarios[idx]?.id || `Scenario-${idx}-${Date.now()}`,
-            type: 'Scenario' as const,
-            text,
-            isPinned: pinnedMap.get(text.toLowerCase()) || false,
-            timestamp: existingScenarios[idx]?.timestamp || Date.now()
-          }));
-        }
-      }
-
-      // Check if anything changed
-      if (
-        newFollowUps.length === 0 &&
-        finalVerifications === existingVerifications &&
-        finalScenarios === existingScenarios
-      ) {
-        return prev;
-      }
-
-      return [...currentFollowUps, ...finalVerifications, ...finalScenarios];
-    });
+    setQuestions((prev) => reconcileQuestions(prev, assist));
   };
 
   const socketRef = useRef<WebSocket | null>(null);
@@ -578,6 +704,55 @@ export const useCopilotAudio = (sessionId: string | null) => {
       console.warn('[CopilotWS] Cannot send message, WebSocket is not open.');
     }
   };
+
+  // Reset all session-scoped state when navigating between different sessions
+  useEffect(() => {
+    stopConnection();
+    setQuestions([]);
+    setTranscript([]);
+    setIntelligence({
+      current_topic: '',
+      covered_skills: [],
+      remaining_skills: [],
+      resume_projects_covered: [],
+      resume_projects_remaining: [],
+      conversation_timeline: [],
+      interview_progress: { total_skills: 0, covered_count: 0, percentage: 0 }
+    });
+    setAssistance({
+      initial_suggestions: [],
+      dynamic_suggestions: [],
+      scenario_questions: [],
+      suggested_follow_up_questions: [],
+      suggested_practical_questions: [],
+      missing_concepts: [],
+      verification_questions: [],
+      recommended_next_topic: '',
+      interview_notes: [],
+      current_candidate_understanding: ''
+    });
+    setPreviousAnswer(null);
+    setPreviousAnswerAccuracy(null);
+    setReportReady(false);
+    setReportStatus('idle');
+    setSessionState('DISCONNECTED');
+    setReportError(null);
+    setReadiness({
+      state: 'BOT_JOINING',
+      interviewReady: false,
+      readinessConfirmed: false,
+      botJoined: false,
+      captionSocketConnected: false,
+      transcriptProcessorInitialized: false,
+      firstCaptionReceived: false,
+      hasProvenTranscript: false,
+      captionCount: 0,
+      uniqueSpeakers: [],
+      uniqueSpeakersDetected: 0,
+      firstCaptionTimestamp: null,
+      lastCaptionTime: null,
+    });
+  }, [sessionId]);
 
   useEffect(() => {
     return () => {
