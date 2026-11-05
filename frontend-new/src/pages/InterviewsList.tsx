@@ -24,6 +24,7 @@ import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Loader';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
+import { formatDateTimeIST, formatDateTimePartsIST } from '../utils/dateTime';
 
 
 /**
@@ -444,39 +445,11 @@ export const InterviewsList: React.FC = () => {
   }, [totalPages, currentPage]);
 
   const formatDate = (isoString: string | null): string => {
-    if (!isoString) return 'Date unknown';
-    try {
-      const date = new Date(isoString);
-      return date.toLocaleDateString(undefined, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return isoString;
-    }
+    return formatDateTimeIST(isoString, 'Date unknown');
   };
 
   const formatDateTimeParts = (isoString: string | null): { date: string; time: string } => {
-    if (!isoString) return { date: 'Date unknown', time: '' };
-    try {
-      const d = new Date(isoString);
-      return {
-        date: d.toLocaleDateString(undefined, {
-          year: 'numeric',
-          month: 'short',
-          day: 'numeric',
-        }),
-        time: d.toLocaleTimeString(undefined, {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-      };
-    } catch {
-      return { date: isoString, time: '' };
-    }
+    return formatDateTimePartsIST(isoString);
   };
 
   return (
@@ -554,8 +527,8 @@ export const InterviewsList: React.FC = () => {
             debouncedSearch
               ? `We couldn't find any session matching "${debouncedSearch}". Try adjusting your keywords.`
               : isAdmin
-              ? 'No meeting observer sessions have been recorded yet.'
-              : 'You haven\'t launched any meeting observer sessions yet. Launch one to see it listed here.'
+                ? 'No meeting observer sessions have been recorded yet.'
+                : 'You haven\'t launched any meeting observer sessions yet. Launch one to see it listed here.'
           }
           actionLabel={debouncedSearch ? undefined : 'Launch Meeting Observer'}
           onAction={debouncedSearch ? undefined : () => navigate('/meeting-observer')}
@@ -586,133 +559,141 @@ export const InterviewsList: React.FC = () => {
               </thead>
               <tbody className="divide-y border-border-gray text-sm">
                 {sessions.map((session) => {
-                const interviewerInfo = getInterviewerDisplayName(session);
-                const { date, time } = formatDateTimeParts(session.timestamp);
-                return (
-                  <tr key={session.session_id} className="hover:bg-secondary/40 transition-colors">
-                    <td className="px-3 py-3 font-medium text-primary truncate" title={session.candidate_name || extractCandidateName(session.resume)}>
-                      {session.candidate_name || extractCandidateName(session.resume)}
-                    </td>
-                    <td className="px-2 py-3 font-mono text-xs text-muted-gray whitespace-nowrap">
-                      {session.session_id.substring(0, 8)}...
-                    </td>
-                    <td className="px-3 py-3 text-xs text-primary truncate">
-                      {interviewerInfo.isDetected ? (
-                        <span
-                          className="inline-flex items-center max-w-full px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-800 border border-slate-200 truncate"
-                          title={interviewerInfo.name}
-                        >
-                          <span className="truncate">{interviewerInfo.name}</span>
-                        </span>
-                      ) : (
-                        <span
-                          className="text-muted-gray text-xs italic truncate block"
-                          title={session.transcript && session.transcript.length > 0 ? "—" : "Not detected yet"}
-                        >
-                          {session.transcript && session.transcript.length > 0 ? "—" : "Not detected yet"}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 text-xs text-muted-gray truncate" title={session.organizer_email || session.organizer || 'Unknown'}>
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0" />
-                        <span className="truncate">{session.organizer_email || session.organizer || 'Unknown'}</span>
-                      </div>
-                    </td>
-                    <td className="px-3 py-3 text-xs whitespace-nowrap">
-                      <div className="flex flex-col">
-                        <span className="font-medium text-primary leading-tight">{date}</span>
-                        {time && (
-                          <span className="text-muted-gray text-[11px] leading-tight flex items-center gap-1">
-                            <Calendar className="h-3 w-3 shrink-0" />
-                            {time}
+                  const interviewerInfo = getInterviewerDisplayName(session);
+                  const { date, time } = formatDateTimeParts(session.timestamp);
+                  return (
+                    <tr key={session.session_id} className="hover:bg-secondary/40 transition-colors">
+                      <td className="px-3 py-3 font-medium text-primary truncate" title={session.candidate_name || extractCandidateName(session.resume)}>
+                        {session.candidate_name || extractCandidateName(session.resume)}
+                      </td>
+                      <td className="px-2 py-3 font-mono text-xs text-muted-gray whitespace-nowrap">
+                        {session.session_id.substring(0, 8)}...
+                      </td>
+                      <td className="px-3 py-3 text-xs text-primary truncate">
+                        {interviewerInfo.isDetected ? (
+                          <span
+                            className="inline-flex items-center max-w-full px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-800 border border-slate-200 truncate"
+                            title={interviewerInfo.name}
+                          >
+                            <span className="truncate">{interviewerInfo.name}</span>
+                          </span>
+                        ) : (
+                          <span
+                            className="text-muted-gray text-xs italic truncate block"
+                            title={session.transcript && session.transcript.length > 0 ? "—" : "Not detected yet"}
+                          >
+                            {session.transcript && session.transcript.length > 0 ? "—" : "Not detected yet"}
                           </span>
                         )}
-                      </div>
-                    </td>
-                    <td className="px-2.5 py-3 whitespace-nowrap">
-                      {session.transcript.length > 0 ? (
-                        <Badge variant="success">Completed</Badge>
-                      ) : (
-                        <Badge variant="warning">No Transcript</Badge>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 text-right whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="px-2.5 py-1 text-xs shrink-0"
-                          onClick={() => setSelectedSession(session)}
-                        >
-                          <Eye className="h-3.5 w-3.5 mr-1" />
-                          View
-                        </Button>
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          className="px-2.5 py-1 text-xs shrink-0"
-                          onClick={() => navigate(`/copilots/${session.session_id}`)}
-                        >
-                          <FileText className="h-3.5 w-3.5 mr-1" />
-                          Results
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination Controls */}
-        {total > 0 && (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 py-3 px-1 border-t border-border-gray text-xs text-muted-gray">
-            <div>
-              <span>
-                Showing <span className="font-medium text-primary">{Math.min((displayedPage - 1) * pageSize + 1, total)}</span> to{' '}
-                <span className="font-medium text-primary">{Math.min(displayedPage * pageSize, total)}</span> of{' '}
-                <span className="font-medium text-primary">{total}</span> interviews
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="mr-2">
-                Page <span className="font-medium text-primary">{displayedPage}</span> of{' '}
-                <span className="font-medium text-primary">{Math.max(totalPages, 1)}</span>
-                {isFetching && isPlaceholderData && (
-                  <span className="ml-1.5 text-xs text-muted-gray italic">(Loading...)</span>
-                )}
-              </span>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
-                disabled={currentPage <= 1 || isFetching}
-                className="h-8 px-2.5"
-                aria-label="Previous Page"
-              >
-                <ChevronLeft className="h-4 w-4 mr-1" />
-                Previous
-              </Button>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
-                disabled={currentPage >= totalPages || totalPages === 0 || isFetching}
-                className="h-8 px-2.5"
-                aria-label="Next Page"
-              >
-                Next
-                <ChevronRight className="h-4 w-4 ml-1" />
-              </Button>
-            </div>
+                      </td>
+                      <td className="px-3 py-3 text-xs text-muted-gray truncate" title={session.organizer_email || session.organizer || 'Unknown'}>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0" />
+                          <span className="truncate">{session.organizer_email || session.organizer || 'Unknown'}</span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-xs whitespace-nowrap">
+                        <div className="flex flex-col">
+                          <span className="font-medium text-primary leading-tight">{date}</span>
+                          {time && (
+                            <span className="text-muted-gray text-[11px] leading-tight flex items-center gap-1">
+                              <Calendar className="h-3 w-3 shrink-0" />
+                              {time}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-3 whitespace-nowrap">
+                        {session.is_ongoing ? (
+                          <Badge variant="ongoing">ONGOING</Badge>
+                        ) : session.transcript.length > 0 ? (
+                          <Badge variant="success">Completed</Badge>
+                        ) : (
+                          <Badge variant="warning">No Transcript</Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-right whitespace-nowrap">
+                        {session.is_ongoing ? (
+                          <span className="inline-flex items-center text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-md select-none">
+                            Live interview in progress
+                          </span>
+                        ) : (
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="px-2.5 py-1 text-xs shrink-0"
+                              onClick={() => setSelectedSession(session)}
+                            >
+                              <Eye className="h-3.5 w-3.5 mr-1" />
+                              View
+                            </Button>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              className="px-2.5 py-1 text-xs shrink-0"
+                              onClick={() => navigate(`/copilots/${session.session_id}`)}
+                            >
+                              <FileText className="h-3.5 w-3.5 mr-1" />
+                              Results
+                            </Button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        )}
-      </div>
+
+          {/* Pagination Controls */}
+          {total > 0 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 py-3 px-1 border-t border-border-gray text-xs text-muted-gray">
+              <div>
+                <span>
+                  Showing <span className="font-medium text-primary">{Math.min((displayedPage - 1) * pageSize + 1, total)}</span> to{' '}
+                  <span className="font-medium text-primary">{Math.min(displayedPage * pageSize, total)}</span> of{' '}
+                  <span className="font-medium text-primary">{total}</span> interviews
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="mr-2">
+                  Page <span className="font-medium text-primary">{displayedPage}</span> of{' '}
+                  <span className="font-medium text-primary">{Math.max(totalPages, 1)}</span>
+                  {isFetching && isPlaceholderData && (
+                    <span className="ml-1.5 text-xs text-muted-gray italic">(Loading...)</span>
+                  )}
+                </span>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
+                  disabled={currentPage <= 1 || isFetching}
+                  className="h-8 px-2.5"
+                  aria-label="Previous Page"
+                >
+                  <ChevronLeft className="h-4 w-4 mr-1" />
+                  Previous
+                </Button>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
+                  disabled={currentPage >= totalPages || totalPages === 0 || isFetching}
+                  className="h-8 px-2.5"
+                  aria-label="Next Page"
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4 ml-1" />
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Transcript Detail Modal */}
@@ -901,16 +882,15 @@ export const InterviewsList: React.FC = () => {
                     const speakerLabel = isAI
                       ? '🤖 Appz Interviewer'
                       : entry.speaker
-                      ? `🗣️ ${entry.speaker}`
-                      : '🗣️ Candidate';
+                        ? `🗣️ ${entry.speaker}`
+                        : '🗣️ Candidate';
                     return (
                       <div
                         key={index}
-                        className={`p-3 rounded-lg text-sm border ${
-                          isAI
+                        className={`p-3 rounded-lg text-sm border ${isAI
                             ? 'bg-secondary border-border-gray'
                             : 'bg-primary/5 border-primary/10'
-                        }`}
+                          }`}
                       >
                         <span className="block font-semibold text-xs text-primary mb-1">
                           {speakerLabel}
