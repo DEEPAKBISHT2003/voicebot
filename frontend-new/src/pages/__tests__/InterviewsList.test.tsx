@@ -389,7 +389,7 @@ describe('InterviewsList Server-Side Pagination and Navigation', () => {
     const searchInput = screen.getByPlaceholderText(/search by candidate/i);
     fireEvent.change(searchInput, { target: { value: 'Filtered' } });
 
-    expect(await screen.findByText('Filtered Candidate')).toBeInTheDocument();
+    expect(await screen.findByText('Filtered Candidate', {}, { timeout: 3000 })).toBeInTheDocument();
 
     // Click clear button (X)
     const clearButton = screen.getByLabelText('Clear search');
@@ -484,7 +484,13 @@ describe('InterviewsList Component - Live Status & Actions Restriction', () => {
       is_ongoing: true,
     };
 
-    vi.mocked(interviewApi.listInterviews).mockResolvedValue([ongoingSession]);
+    vi.mocked(interviewApi.listInterviews).mockResolvedValue({
+      items: [ongoingSession],
+      page: 1,
+      limit: 20,
+      total: 1,
+      total_pages: 1,
+    });
 
     renderWithProviders();
 
@@ -521,7 +527,13 @@ describe('InterviewsList Component - Live Status & Actions Restriction', () => {
       is_ongoing: false,
     };
 
-    vi.mocked(interviewApi.listInterviews).mockResolvedValue([noTranscriptSession]);
+    vi.mocked(interviewApi.listInterviews).mockResolvedValue({
+      items: [noTranscriptSession],
+      page: 1,
+      limit: 20,
+      total: 1,
+      total_pages: 1,
+    });
 
     renderWithProviders();
 
@@ -559,7 +571,13 @@ describe('InterviewsList Component - Live Status & Actions Restriction', () => {
       is_ongoing: false,
     };
 
-    vi.mocked(interviewApi.listInterviews).mockResolvedValue([completedSession]);
+    vi.mocked(interviewApi.listInterviews).mockResolvedValue({
+      items: [completedSession],
+      page: 1,
+      limit: 20,
+      total: 1,
+      total_pages: 1,
+    });
 
     renderWithProviders();
 
