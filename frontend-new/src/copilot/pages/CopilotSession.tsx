@@ -282,6 +282,7 @@ export const CopilotSession: React.FC = () => {
   const [isTranscriptExpanded, setIsTranscriptExpanded] = useState<boolean>(true);
   const [isJdCoverageExpanded, setIsJdCoverageExpanded] = useState<boolean>(false);
   const [isResumeCoverageExpanded, setIsResumeCoverageExpanded] = useState<boolean>(false);
+  const [isEarlierFollowUpsExpanded, setIsEarlierFollowUpsExpanded] = useState<boolean>(false);
 
   // Auto-scroll ref for Live Transcript Log container
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
@@ -754,7 +755,9 @@ export const CopilotSession: React.FC = () => {
 
           {/* Pinned Questions Section (if any question is pinned) */}
           {(() => {
-            const pinnedList = questions.filter((q) => q.isPinned);
+            const pinnedList = questions.filter(
+              (q) => q.id.startsWith('pinned_') || (q.isPinned && !questions.some((o) => o.id === `pinned_${q.id}`))
+            );
             if (pinnedList.length === 0) return null;
             return (
               <div className="bg-amber-50/70 rounded-xl p-4 border border-amber-200 shadow-sm space-y-3">
@@ -766,12 +769,15 @@ export const CopilotSession: React.FC = () => {
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {pinnedList.map((q) => {
+                    const isProvisional = q.type === 'Follow-up' && q.status === 'provisional';
                     const badgeColor =
-                      q.type === 'Follow-up'
-                        ? 'bg-purple-50 text-purple-700 border-purple-200'
-                        : q.type === 'Verification'
-                          ? 'bg-amber-50 text-amber-700 border-amber-200'
-                          : 'bg-blue-50 text-blue-700 border-blue-200';
+                      isProvisional
+                        ? 'bg-amber-50 text-amber-700 border-amber-300'
+                        : q.type === 'Follow-up'
+                          ? 'bg-purple-50 text-purple-700 border-purple-200'
+                          : q.type === 'Verification'
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-blue-50 text-blue-700 border-blue-200';
                     return (
                       <div
                         key={q.id}
@@ -779,7 +785,7 @@ export const CopilotSession: React.FC = () => {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className={`px-2 py-0.5 rounded text-[9px] font-bold border ${badgeColor}`}>
-                            {q.type}
+                            {isProvisional ? 'Provisional' : q.type}
                           </span>
                           <button
                             onClick={() => togglePinQuestion(q.id)}
@@ -802,7 +808,49 @@ export const CopilotSession: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* Column 1: Follow-up Questions */}
             {(() => {
-              const list = questions.filter((q) => q.type === 'Follow-up');
+              const list = questions.filter((q) => q.type === 'Follow-up' && !q.id.startsWith('pinned_'));
+              const ACTIVE_LIMIT = 5;
+              const activeList = list.slice(0, ACTIVE_LIMIT);
+              const earlierList = list.slice(ACTIVE_LIMIT);
+
+              const renderQuestionCard = (q: (typeof list)[0]) => (
+                <div
+                  key={q.id}
+                  className={`bg-white rounded-lg p-3 border text-xs text-primary shadow-sm leading-relaxed flex flex-col gap-2 transition-all ${
+                    q.isPinned
+                      ? 'border-amber-400 ring-1 ring-amber-300'
+                      : 'border-border-gray/80 hover:border-purple-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {q.status === 'provisional' ? (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-amber-50 text-amber-700 border-amber-300 animate-pulse flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
+                          Provisional
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-purple-50 text-purple-700 border-purple-200">
+                          Follow-up
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => togglePinQuestion(q.id)}
+                      title={q.isPinned ? 'Unpin question' : 'Pin question'}
+                      className={`p-1 rounded transition-colors ${
+                        q.isPinned
+                          ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
+                          : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
+                      }`}
+                    >
+                      <Pin className={`h-3.5 w-3.5 ${q.isPinned ? 'fill-amber-500' : ''}`} />
+                    </button>
+                  </div>
+                  <span>{q.text}</span>
+                </div>
+              );
+
               return (
                 <div className="bg-secondary rounded-xl p-4 border border-border-gray shadow-sm flex flex-col gap-3 min-h-[300px]">
                   <h3 className="font-bold text-primary flex items-center justify-between text-xs uppercase tracking-wider border-b border-border-gray pb-2.5">
@@ -822,30 +870,39 @@ export const CopilotSession: React.FC = () => {
                         <p className="text-xs italic">No follow-up questions yet.</p>
                       </div>
                     ) : (
-                      list.map((q) => (
-                        <div
-                          key={q.id}
-                          className={`bg-white rounded-lg p-3 border text-xs text-primary shadow-sm leading-relaxed flex flex-col gap-2 transition-all ${q.isPinned ? 'border-amber-400 ring-1 ring-amber-300' : 'border-border-gray/80 hover:border-purple-300'
-                            }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-purple-50 text-purple-700 border-purple-200">
-                              Follow-up
-                            </span>
+                      <>
+                        {/* Active Follow-up Questions */}
+                        {activeList.map(renderQuestionCard)}
+
+                        {/* Collapsible Earlier Questions Section */}
+                        {earlierList.length > 0 && (
+                          <div className="pt-2 border-t border-border-gray/70">
                             <button
-                              onClick={() => togglePinQuestion(q.id)}
-                              title={q.isPinned ? 'Unpin question' : 'Pin question'}
-                              className={`p-1 rounded transition-colors ${q.isPinned
-                                  ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
-                                  : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
-                                }`}
+                              type="button"
+                              onClick={() => setIsEarlierFollowUpsExpanded((prev) => !prev)}
+                              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md bg-purple-50/80 hover:bg-purple-100/80 text-purple-800 text-[11px] font-medium transition-colors border border-purple-200/60"
+                              title={isEarlierFollowUpsExpanded ? 'Collapse earlier questions' : 'Expand earlier questions'}
                             >
-                              <Pin className={`h-3.5 w-3.5 ${q.isPinned ? 'fill-amber-500' : ''}`} />
+                              <span className="flex items-center gap-1.5">
+                                <span>Earlier Follow-ups</span>
+                                <span className="bg-purple-200/80 text-purple-900 px-1.5 py-0.2 rounded-full text-[10px] font-bold">
+                                  {earlierList.length}
+                                </span>
+                              </span>
+                              {isEarlierFollowUpsExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5 text-purple-700" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5 text-purple-700" />
+                              )}
                             </button>
+                            {isEarlierFollowUpsExpanded && (
+                              <div className="space-y-2.5 mt-2.5">
+                                {earlierList.map(renderQuestionCard)}
+                              </div>
+                            )}
                           </div>
-                          <span>{q.text}</span>
-                        </div>
-                      ))
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -854,7 +911,7 @@ export const CopilotSession: React.FC = () => {
 
             {/* Column 2: Verification Questions */}
             {(() => {
-              const list = questions.filter((q) => q.type === 'Verification');
+              const list = questions.filter((q) => q.type === 'Verification' && !q.id.startsWith('pinned_'));
               return (
                 <div className="bg-secondary rounded-xl p-4 border border-border-gray shadow-sm flex flex-col gap-3 min-h-[300px]">
                   <h3 className="font-bold text-primary flex items-center justify-between text-xs uppercase tracking-wider border-b border-border-gray pb-2.5">
@@ -906,7 +963,7 @@ export const CopilotSession: React.FC = () => {
 
             {/* Column 3: Scenario Questions */}
             {(() => {
-              const list = questions.filter((q) => q.type === 'Scenario');
+              const list = questions.filter((q) => q.type === 'Scenario' && !q.id.startsWith('pinned_'));
               return (
                 <div className="bg-secondary rounded-xl p-4 border border-border-gray shadow-sm flex flex-col gap-3 min-h-[300px]">
                   <h3 className="font-bold text-primary flex items-center justify-between text-xs uppercase tracking-wider border-b border-border-gray pb-2.5">

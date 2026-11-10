@@ -112,7 +112,7 @@ class QAStateMachine:
     BACKCHANNEL_PHRASES = {
         "yes", "yeah", "yep", "sure", "ok", "okay", "right", "alright",
         "go ahead", "go on", "understood", "got it", "i see", "makes sense",
-        "exactly", "correct"
+        "exactly", "correct", "continue", "please continue", "click here", "and click here"
     }
 
     def __init__(

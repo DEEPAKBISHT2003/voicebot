@@ -25,6 +25,7 @@ from services.copilot.src.api.reports import router as reports_router
 from services.auth.src.api.auth import router as auth_router
 from services.auth.src.api.users import router as users_router
 from services.auth.src.api.admin_activity import router as admin_activity_router
+from services.interview.src.api.analytics import router as analytics_router
 from services.auth.src.middleware import ActivityTrackingMiddleware
 from services.auth.src.seed import seed_admin_user
 from services.auth.src.security import validate_jwt_secret_configured
@@ -194,6 +195,10 @@ app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(admin_activity_router)
 
+# 7. Interview Activity Analytics Routers (/api/analytics/interview-summary, /api/v1/analytics/interview-summary)
+app.include_router(analytics_router, prefix="/api", tags=["Analytics"])
+app.include_router(analytics_router, prefix="/api/v1", tags=["Analytics"])
+
 # Register Tortoise-ORM with Interview, Copilot, and Auth model definitions
 db_url = CopilotSettings.DATABASE_URL or InterviewSettings.DATABASE_URL
 register_tortoise(
@@ -206,7 +211,7 @@ register_tortoise(
             "services.auth.src.models.user",
         ]
     },
-    generate_schemas=True,
+    generate_schemas=False,
     add_exception_handlers=True,
 )
 
@@ -275,6 +280,15 @@ async def startup_auth_and_schema():
                 if "candidate_name" not in int_cols:
                     await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN candidate_name VARCHAR(255);")
                     logger.info("[DB] Added candidate_name column to interview_sessions (SQLite)")
+                if "meeting_started_at" not in int_cols:
+                    await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN meeting_started_at TIMESTAMP;")
+                    logger.info("[DB] Added meeting_started_at column to interview_sessions (SQLite)")
+                if "meeting_ended_at" not in int_cols:
+                    await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN meeting_ended_at TIMESTAMP;")
+                    logger.info("[DB] Added meeting_ended_at column to interview_sessions (SQLite)")
+                if "meeting_duration_seconds" not in int_cols:
+                    await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN meeting_duration_seconds INT;")
+                    logger.info("[DB] Added meeting_duration_seconds column to interview_sessions (SQLite)")
 
             _, user_rows = await conn.execute_query("PRAGMA table_info(users);")
             if user_rows:
@@ -335,38 +349,58 @@ async def startup_auth_and_schema():
                 );
             """)
         else:
-            await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS final_report JSONB;")
-            await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS meeting_started_at TIMESTAMPTZ;")
-            await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS meeting_ended_at TIMESTAMPTZ;")
-            await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS meeting_duration_seconds INT;")
-            await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS user_id UUID;")
-            await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS organizer_email VARCHAR(255);")
-            await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS interviewer VARCHAR(255);")
-            await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS candidate_name VARCHAR(255);")
+            try:
+                _, table_rows = await conn.execute_query(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public';"
+                )
+                existing_tables = {r["table_name"] for r in table_rows} if table_rows else set()
+            except Exception as check_err:
+                logger.warning(f"[DB] Could not inspect existing tables: {check_err}")
+                existing_tables = set()
 
-            await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS user_id UUID;")
-            await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS organizer_email VARCHAR(255);")
-            await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS interviewer VARCHAR(255);")
-            await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS candidate_name VARCHAR(255);")
+            if "copilot_sessions" in existing_tables:
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS final_report JSONB;")
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS meeting_started_at TIMESTAMPTZ;")
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS meeting_ended_at TIMESTAMPTZ;")
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS meeting_duration_seconds INT;")
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS user_id UUID;")
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS organizer_email VARCHAR(255);")
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS interviewer VARCHAR(255);")
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS candidate_name VARCHAR(255);")
 
-            await conn.execute_query("ALTER TABLE users ADD COLUMN IF NOT EXISTS name VARCHAR(255);")
-            await conn.execute_query("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;")
-            await conn.execute_query("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ;")
-            await conn.execute_query("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;")
-            await conn.execute_query("""
-                CREATE TABLE IF NOT EXISTS user_external_identities (
-                    id UUID PRIMARY KEY,
-                    user_id UUID NOT NULL,
-                    provider VARCHAR(50) NOT NULL DEFAULT 'microsoft',
-                    tenant_id VARCHAR(100) NOT NULL,
-                    provider_user_id VARCHAR(100) NOT NULL,
-                    email VARCHAR(255),
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    CONSTRAINT uq_user_external_identities UNIQUE (provider, tenant_id, provider_user_id)
-                );
-            """)
-            logger.info("[DB] Verified schema (copilot_sessions, interview_sessions, users, user_sessions, user_external_identities present)")
+            if "interview_sessions" in existing_tables:
+                await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS user_id UUID;")
+                await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS organizer_email VARCHAR(255);")
+                await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS interviewer VARCHAR(255);")
+                await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS candidate_name VARCHAR(255);")
+                await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS meeting_started_at TIMESTAMPTZ;")
+                await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS meeting_ended_at TIMESTAMPTZ;")
+                await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS meeting_duration_seconds INT;")
+
+            if "users" in existing_tables:
+                await conn.execute_query("ALTER TABLE users ADD COLUMN IF NOT EXISTS name VARCHAR(255);")
+                await conn.execute_query("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;")
+                await conn.execute_query("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ;")
+                await conn.execute_query("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;")
+
+            if "user_external_identities" not in existing_tables and "users" in existing_tables:
+                await conn.execute_query("""
+                    CREATE TABLE IF NOT EXISTS user_external_identities (
+                        id UUID PRIMARY KEY,
+                        user_id UUID NOT NULL,
+                        provider VARCHAR(50) NOT NULL DEFAULT 'microsoft',
+                        tenant_id VARCHAR(100) NOT NULL,
+                        provider_user_id VARCHAR(100) NOT NULL,
+                        email VARCHAR(255),
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        CONSTRAINT uq_user_external_identities UNIQUE (provider, tenant_id, provider_user_id)
+                    );
+                """)
+
+        # Safely generate and verify all schemas/indexes (columns guaranteed to exist on pre-existing tables)
+        await Tortoise.generate_schemas(safe=True)
+        logger.info("[DB] Verified and generated schemas (copilot_sessions, interview_sessions, users, user_sessions, user_external_identities present)")
     except Exception as e:
         logger.warning(f"[DB] Schema migration check notice: {e}")
 

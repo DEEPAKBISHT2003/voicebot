@@ -1,9 +1,11 @@
+import asyncio
 import json
 import time
 import uuid
 from datetime import datetime, timezone
 from openai import AsyncOpenAI
 from loguru import logger
+import uuid
 from typing import List, Dict, Any, Optional, Union
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
@@ -314,8 +316,8 @@ Rules:
         """
         Phase 2T: Generates dynamic interview question suggestions following
         a valid interviewer-question + candidate-answer pair:
-        - Suggestion 1: Based on JD + Resume (What else should we explore from candidate's background that is relevant to the JD?).
-        - Suggestion 2: Targeted follow-up question drilling down into what the candidate just said.
+        - Suggestion 1: Targeted follow-up question drilling down into what the candidate just said.
+        - Suggestion 2: Based on JD + Resume (What else should we explore from candidate's background that is relevant to the JD?).
         """
         prompt = f"""You are an expert technical co-pilot assisting an interviewer in real-time.
 An interviewer just asked a question, and the candidate gave an answer.
@@ -336,8 +338,8 @@ Input:
 
 Rules for Suggestions:
 1. Generate up to 2 high-value questions in the "suggestions" array:
-   - Suggestion 1 (JD + Resume based): A forward-looking technical question exploring an important skill or project from the candidate's resume that is relevant to the Job Description, ensuring comprehensive coverage of the candidate's background.
-   - Suggestion 2 (Conversation follow-up based): A targeted, natural follow-up question drilling down into the specific answer the candidate just gave.
+   - Suggestion 1 (Conversation follow-up based): A targeted, natural follow-up question drilling down into the specific answer the candidate just gave.
+   - Suggestion 2 (JD + Resume based): A forward-looking technical question exploring an important skill or project from the candidate's resume that is relevant to the Job Description, ensuring comprehensive coverage of the candidate's background.
 
 2. Follow-Up Conversational Style Rules:
    - Sound like a real interviewer: Use natural, direct, spoken English appropriate for a live technical interview.
@@ -366,8 +368,8 @@ Rules for Suggestions:
 Return ONLY valid JSON matching this schema:
 {{
   "suggestions": [
-    "<Suggestion 1: JD + Resume based question>",
-    "<Suggestion 2: Follow-up to candidate answer>"
+    "<Suggestion 1: Follow-up to candidate answer>",
+    "<Suggestion 2: JD + Resume based question>"
   ]
 }}
 """
@@ -428,6 +430,113 @@ Return ONLY valid JSON matching this schema:
             logger.error(f"[Phase2T] Error generating dynamic suggestions: {e}. Usage cannot be verified or recorded.")
             return [
                 "How did you handle that in your implementation?"
+            ]
+
+    async def generate_provisional_suggestions(
+        self,
+        jd: str = "",
+        resume: str = "",
+        interviewer_question: str = "",
+        partial_candidate_answer: str = "",
+        existing_suggestions: Optional[List[str]] = None,
+        session_id: Optional[Union[str, uuid.UUID]] = None,
+        timeout: float = Settings.PROVISIONAL_TIMEOUT_SECONDS,
+    ) -> List[str]:
+        """
+        Phase 6: Generates 1 to 2 provisional follow-up question suggestions while the candidate
+        is still speaking, grounded in the partial answer transcript received so far.
+        """
+        prompt = f"""You are an expert technical co-pilot assisting an interviewer in real-time.
+The interviewer asked a technical question, and the candidate is CURRENTLY in the middle of answering it.
+Based strictly on the partial candidate transcript received so far, generate 1 or 2 high-value provisional follow-up questions for the interviewer to prepare.
+
+Input:
+- Job Description:
+{jd.strip() if jd else "N/A"}
+
+- Candidate Resume:
+{resume.strip() if resume else "N/A"}
+
+- Interviewer Question:
+{interviewer_question.strip() if interviewer_question else "N/A"}
+
+- Candidate Partial Answer (In-Progress):
+"{partial_candidate_answer.strip()}"
+
+Rules for Provisional Suggestions:
+1. Generate 1 or 2 focused, natural follow-up questions in the "provisional_suggestions" array.
+2. Grounded in speech: Focus on concrete tools, architectures, trade-offs, or claims the candidate just mentioned in their partial answer.
+3. Single-focus: Ask ONE question at a time. Never stack multiple questions using "and", "also", or sequences of question marks.
+4. Keep it concise: Aim for approximately 8 to 18 words. Cut preambles and verbose explanations.
+5. Do NOT give away answers or interrupt the candidate. These questions prepare the interviewer for when the candidate finishes speaking.
+6. Avoid generic filler clichés (e.g. avoid "Could you elaborate further on your approach?").
+
+Return ONLY valid JSON matching this schema:
+{{
+  "provisional_suggestions": [
+    "<provisional question 1>",
+    "<provisional question 2>"
+  ]
+}}
+"""
+        try:
+            req_time = datetime.now(timezone.utc)
+            t0 = time.monotonic()
+            chat_completion = await asyncio.wait_for(
+                self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=0.2,
+                    response_format={"type": "json_object"}
+                ),
+                timeout=timeout
+            )
+            duration_ms = int((time.monotonic() - t0) * 1000)
+
+            if session_id and hasattr(chat_completion, "usage") and chat_completion.usage:
+                try:
+                    await usage_service.record_llm_usage(
+                        session_id=session_id,
+                        stage="provisional_suggestions",
+                        model=self.model,
+                        usage=chat_completion.usage,
+                        duration_ms=duration_ms,
+                        call_identifier="provisional_suggestions",
+                        request_time=req_time,
+                    )
+                except Exception as usage_err:
+                    logger.warning(f"[CopilotEngine] Failed to record provisional suggestions usage for session {session_id}: {usage_err}")
+
+            response_text = chat_completion.choices[0].message.content
+            result = clean_json_loads(response_text)
+            if isinstance(result, list):
+                raw_questions = result
+            elif isinstance(result, dict):
+                raw_questions = result.get("provisional_suggestions") or result.get("suggestions") or []
+            else:
+                raw_questions = []
+
+            if not isinstance(raw_questions, list):
+                raw_questions = []
+
+            valid_questions = [
+                str(q).strip() for q in raw_questions
+                if q and isinstance(q, str) and str(q).strip()
+            ]
+
+            if len(valid_questions) > 2:
+                valid_questions = valid_questions[:2]
+            elif len(valid_questions) < 1:
+                valid_questions.append("What was the most challenging trade-off in that implementation?")
+
+            logger.info(f"[Phase6] Generated {len(valid_questions)} provisional suggestions: {valid_questions}")
+            return valid_questions
+        except Exception as e:
+            logger.error(f"[Phase6] Error generating provisional suggestions: {e}")
+            return [
+                "What was the most challenging trade-off in that implementation?"
             ]
 
     async def generate_static_scenario_verification_questions(

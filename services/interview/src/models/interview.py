@@ -13,6 +13,9 @@ class InterviewSessionModel(Model):
     resume = fields.TextField()
     custom_prompt = fields.TextField(null=True)
     transcript = fields.JSONField(default=list)
+    meeting_started_at = fields.DatetimeField(null=True)
+    meeting_ended_at = fields.DatetimeField(null=True)
+    meeting_duration_seconds = fields.IntField(null=True)
 
     class Meta:
         table = "interview_sessions"

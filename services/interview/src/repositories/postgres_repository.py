@@ -1,6 +1,6 @@
 import os
 import uuid
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Dict, Tuple
 from services.interview.src.core.interfaces.repository import IInterviewRepository
 from services.interview.src.models.interview import InterviewSessionModel
 from services.interview.src.core.config import Settings
@@ -103,24 +103,144 @@ class PostgresInterviewRepository(IInterviewRepository):
         sessions = await InterviewSessionModel.all().values_list("session_id", flat=True)
         return [str(sid) for sid in sessions]
 
-    async def list_all_sessions(
+    def _build_filtered_query(
         self,
-        limit: Optional[int] = None,
         user_id: Optional[str] = None,
         is_admin: bool = False,
         organizer_email: Optional[str] = None,
-    ) -> List[dict]:
-        """Fetch sessions with RBAC ordered by timestamp in a single query."""
+        search: Optional[str] = None,
+    ):
+        """Constructs an optimized Tortoise ORM query with RBAC and search filters."""
+        from tortoise.expressions import Q
         query = InterviewSessionModel.all()
+
         if not is_admin:
-            from tortoise.expressions import Q
             cond = Q()
             if user_id:
                 cond |= Q(user_id=user_id)
             if organizer_email:
                 cond |= Q(organizer_email=organizer_email)
             query = query.filter(cond)
-        query = query.order_by("-timestamp")
+
+        if search and search.strip():
+            term = search.strip()
+            search_cond = (
+                Q(candidate_name__icontains=term) |
+                Q(interviewer__icontains=term) |
+                Q(organizer_email__icontains=term) |
+                Q(resume__icontains=term)
+            )
+            # Try full UUID or partial match where supported
+            try:
+                val_uuid = uuid.UUID(term)
+                search_cond |= Q(session_id=val_uuid)
+            except ValueError:
+                # On SQLite, UUID is stored as text so session_id__icontains works
+                try:
+                    from tortoise import Tortoise
+                    conn = Tortoise.get_connection("default")
+                    if getattr(conn.capabilities, "dialect", "") == "sqlite":
+                        search_cond |= Q(session_id__icontains=term)
+                except Exception:
+                    pass
+            query = query.filter(search_cond)
+
+        return query
+
+    async def count_sessions(
+        self,
+        user_id: Optional[str] = None,
+        is_admin: bool = False,
+        organizer_email: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> int:
+        """Database-level COUNT query with authorization and search filters applied."""
+        query = self._build_filtered_query(
+            user_id=user_id,
+            is_admin=is_admin,
+            organizer_email=organizer_email,
+            search=search,
+        )
+        return await query.count()
+
+    async def list_session_keys_filtered(
+        self,
+        user_id: Optional[str] = None,
+        is_admin: bool = False,
+        organizer_email: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> List[dict]:
+        """
+        Lightweight index/key scan: selects ONLY session_id and timestamp.
+        Avoids reading large text columns (resume, jd, transcript).
+        Orders by timestamp descending with session_id as deterministic tie-breaker.
+        """
+        query = self._build_filtered_query(
+            user_id=user_id,
+            is_admin=is_admin,
+            organizer_email=organizer_email,
+            search=search,
+        )
+        rows = await query.order_by("-timestamp", "-session_id").values("session_id", "timestamp")
+        return [
+            {
+                "session_id": str(r["session_id"]),
+                "timestamp": r["timestamp"].isoformat() if r.get("timestamp") else None
+            }
+            for r in rows
+        ]
+
+    async def load_sessions_by_ids(self, session_ids: List[str]) -> Dict[str, dict]:
+        """
+        Loads full session records ONLY for the requested page of session IDs.
+        """
+        if not session_ids:
+            return {}
+        uuid_list = []
+        for sid in session_ids:
+            try:
+                uuid_list.append(uuid.UUID(str(sid)))
+            except ValueError:
+                pass
+        if not uuid_list:
+            return {}
+        sessions = await InterviewSessionModel.filter(session_id__in=uuid_list)
+        return {
+            str(s.session_id): {
+                "session_id": str(s.session_id),
+                "timestamp": s.timestamp.isoformat() if s.timestamp else None,
+                "user_id": str(s.user_id) if getattr(s, "user_id", None) else None,
+                "organizer_email": getattr(s, "organizer_email", None),
+                "organizer": getattr(s, "organizer_email", None),
+                "interviewer": getattr(s, "interviewer", None),
+                "candidate_name": getattr(s, "candidate_name", None),
+                "jd": s.jd,
+                "resume": s.resume,
+                "custom_prompt": s.custom_prompt,
+                "transcript": s.transcript or []
+            }
+            for s in sessions
+        }
+
+    async def list_all_sessions(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        user_id: Optional[str] = None,
+        is_admin: bool = False,
+        organizer_email: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> List[dict]:
+        """Fetch sessions with RBAC ordered by timestamp descending and session_id tie-breaker."""
+        query = self._build_filtered_query(
+            user_id=user_id,
+            is_admin=is_admin,
+            organizer_email=organizer_email,
+            search=search,
+        )
+        query = query.order_by("-timestamp", "-session_id")
+        if offset and offset > 0:
+            query = query.offset(offset)
         if limit is not None and limit > 0:
             query = query.limit(limit)
         sessions = await query
@@ -140,3 +260,99 @@ class PostgresInterviewRepository(IInterviewRepository):
             }
             for s in sessions
         ]
+
+    async def query_unified_page(
+        self,
+        user_id: Optional[Any] = None,
+        is_admin: bool = False,
+        organizer_email: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> Tuple[int, List[dict]]:
+        """
+        Executes a database-level unified, deduplicated, ordered, and paginated query
+        across interview_sessions and copilot_sessions using a single query execution.
+        """
+        from tortoise import Tortoise
+        conn = Tortoise.get_connection("default")
+        dialect = getattr(conn.capabilities, "dialect", "")
+
+        where_clauses = []
+        base_params: List[Any] = []
+
+        if not is_admin:
+            parsed_uid = None
+            if user_id:
+                try:
+                    parsed_uid = uuid.UUID(str(user_id))
+                except Exception:
+                    parsed_uid = None
+            
+            uid_param = parsed_uid if (dialect == "postgres" and parsed_uid) else (str(parsed_uid) if parsed_uid else user_id)
+            where_clauses.append("(user_id = ? OR organizer_email = ?)")
+            base_params.extend([uid_param, organizer_email])
+
+        if search:
+            search_str = search.strip()
+            pattern = f"%{search_str}%"
+            where_clauses.append(
+                "(CAST(session_id AS TEXT) LIKE ? OR LOWER(candidate_name) LIKE LOWER(?) OR LOWER(interviewer) LIKE LOWER(?) OR LOWER(organizer_email) LIKE LOWER(?))"
+            )
+            base_params.extend([pattern, pattern, pattern, pattern])
+
+        where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+        def format_sql(sql: str) -> str:
+            if dialect == "postgres":
+                parts = sql.split("?")
+                out = []
+                for i, part in enumerate(parts[:-1]):
+                    out.append(part)
+                    out.append(f"${i+1}")
+                out.append(parts[-1])
+                return "".join(out)
+            return sql
+
+        # 1. Total distinct sessions count query
+        count_sql = f"""
+        SELECT COUNT(*) AS total FROM (
+            SELECT session_id FROM interview_sessions{where_sql}
+            UNION
+            SELECT session_id FROM copilot_sessions{where_sql}
+        ) union_cnt;
+        """
+        count_params = base_params + base_params
+        count_rows = await conn.execute_query_dict(format_sql(count_sql), count_params)
+        total = count_rows[0]["total"] if count_rows else 0
+
+        if total == 0 or limit <= 0:
+            return total, []
+
+        # 2. Paginated page keys query with database LIMIT and OFFSET
+        page_sql = f"""
+        SELECT session_id, MAX(timestamp) AS timestamp, MIN(src) AS src
+        FROM (
+            SELECT CAST(session_id AS TEXT) AS session_id, timestamp, 'interview' AS src
+            FROM interview_sessions{where_sql}
+            UNION ALL
+            SELECT CAST(session_id AS TEXT) AS session_id, timestamp, 'copilot' AS src
+            FROM copilot_sessions{where_sql}
+        ) all_s
+        GROUP BY session_id
+        ORDER BY MAX(timestamp) DESC, session_id DESC
+        LIMIT ? OFFSET ?;
+        """
+        page_params = count_params + [limit, offset]
+        page_rows = await conn.execute_query_dict(format_sql(page_sql), page_params)
+
+        formatted_keys = [
+            {
+                "session_id": str(r["session_id"]),
+                "timestamp": str(r["timestamp"]) if r["timestamp"] else None,
+                "src": r.get("src")
+            }
+            for r in page_rows
+        ]
+        return total, formatted_keys
+

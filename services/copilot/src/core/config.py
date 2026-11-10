@@ -44,7 +44,15 @@ class Settings:
     ROLE_CONFLICT_INT_SCORE_THRESHOLD: float = float(os.getenv("ROLE_CONFLICT_INT_SCORE_THRESHOLD", "3.0"))
     ROLE_CONFLICT_CAND_SCORE_THRESHOLD: float = float(os.getenv("ROLE_CONFLICT_CAND_SCORE_THRESHOLD", "3.0"))
     ENABLE_QA_FSM: bool = os.getenv("ENABLE_QA_FSM", "true").lower() in ("true", "1", "yes")
-    QA_FSM_SILENCE_THRESHOLD: float = float(os.getenv("QA_FSM_SILENCE_THRESHOLD", "10.0"))
+    QA_FSM_SILENCE_THRESHOLD: float = float(os.getenv("QA_FSM_SILENCE_THRESHOLD", "3.0"))
+
+    # Phase 6 Incremental Provisional Follow-Up Generation Flags
+    ENABLE_PROVISIONAL_SUGGESTIONS: bool = os.getenv("ENABLE_PROVISIONAL_SUGGESTIONS", "true").lower() in ("true", "1", "yes")
+    PROVISIONAL_MIN_WORDS: int = int(os.getenv("PROVISIONAL_MIN_WORDS", "40"))
+    PROVISIONAL_MIN_NEW_WORDS: int = int(os.getenv("PROVISIONAL_MIN_NEW_WORDS", "30"))
+    PROVISIONAL_DEBOUNCE_SECONDS: float = float(os.getenv("PROVISIONAL_DEBOUNCE_SECONDS", "3.0"))
+    PROVISIONAL_MAX_GENERATIONS_PER_ANSWER: int = int(os.getenv("PROVISIONAL_MAX_GENERATIONS_PER_ANSWER", "3"))
+    PROVISIONAL_TIMEOUT_SECONDS: float = float(os.getenv("PROVISIONAL_TIMEOUT_SECONDS", "8.0"))
     ENABLE_UNIFIED_QA_WORKER_SHADOW: bool = os.getenv("ENABLE_UNIFIED_QA_WORKER_SHADOW", "true").lower() in ("true", "1", "yes")
     ENABLE_UNIFIED_QA_WORKER: bool = os.getenv("ENABLE_UNIFIED_QA_WORKER", "true").lower() in ("true", "1", "yes")
     ENABLE_LEGACY_FALLBACK: bool = os.getenv("ENABLE_LEGACY_FALLBACK", "true").lower() in ("true", "1", "yes")
