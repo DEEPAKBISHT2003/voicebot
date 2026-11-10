@@ -5,8 +5,9 @@ import wave
 import sys
 import io
 import struct
-from typing import Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Depends, UploadFile, File, Request
+import math
+from typing import Dict, Any, Optional, List
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Depends, UploadFile, File, Request, Query
 from fastapi.responses import FileResponse
 from services.interview.src.parsers.factory import DocumentParserFactory
 from pydantic import BaseModel
@@ -639,25 +640,258 @@ def normalize_iso_timestamp(ts: Any) -> Optional[str]:
 @router.get("/interviews")
 async def list_interviews(
     request: Request,
-    limit: Optional[int] = 100,
-    offset: int = 0,
+    page: Optional[int] = Query(None, ge=1, description="1-based page number"),
+    limit: int = Query(20, ge=1, le=100, description="Items per page (default 20, max 100)"),
+    offset: Optional[int] = Query(None, ge=0, description="Legacy offset parameter"),
+    search: Optional[str] = Query(None, description="Optional search term"),
     repo=Depends(get_repo),
     active_sessions=Depends(get_active_sessions),
     current_user=Depends(get_current_user),
 ):
     try:
-        fetch_limit = (offset + limit) if limit else None
+        # Determine whether caller requested paginated envelope or legacy flat array
+        is_paginated = (page is not None) or ("page" in request.query_params)
+        target_page = page if page is not None else 1
+        page_size = limit if ("limit" in request.query_params or is_paginated) else 100
+        actual_offset = (target_page - 1) * page_size if is_paginated else (offset if offset is not None else 0)
+
         is_admin = (getattr(current_user, "role", "") == "ADMIN")
         user_id_str = str(current_user.id) if current_user else None
         user_email = current_user.email if current_user else None
 
-        # 1. Fetch sessions in a single optimized query with RBAC
+        copilot_repo = getattr(request.app.state, "copilot_repo", None)
+        if copilot_repo is None:
+            try:
+                from services.copilot.src.services.repository import CopilotRepository
+                copilot_repo = CopilotRepository()
+            except Exception as ce:
+                logger.warning(f"Could not load CopilotRepository: {ce}")
+
+        copilot_active = getattr(request.app.state, "copilot_sessions", {})
+
+        def _session_matches_search(s_dict: dict, query_str: str) -> bool:
+            q = query_str.lower().strip()
+            cand = (s_dict.get("candidate_name") or "").lower()
+            interviewer = (s_dict.get("interviewer") or "").lower()
+            org = (s_dict.get("organizer_email") or s_dict.get("organizer") or "").lower()
+            sid = str(s_dict.get("session_id") or "").lower()
+            resume = (s_dict.get("resume") or "").lower()
+            jd = (s_dict.get("jd") or "").lower()
+            return (q in cand) or (q in interviewer) or (q in org) or (q in sid) or (q in resume) or (q in jd)
+
+        # Check if repository supports unified database-level query pagination
+        if hasattr(repo, "query_unified_page") and hasattr(repo, "load_sessions_by_ids"):
+            # 1. Collect matching active in-memory sessions
+            matching_active: Dict[str, dict] = {}
+            for sid, sess in active_sessions.items():
+                sess_uid = str(sess.get("user_id") or "")
+                sess_email = sess.get("organizer_email")
+                if not is_admin and sess_uid != user_id_str and sess_email != user_email:
+                    continue
+                if search and not _session_matches_search(sess, search):
+                    continue
+                matching_active[str(sid)] = sess
+
+            for sid, cs in copilot_active.items():
+                cs_uid = str(cs.get("user_id") or "")
+                cs_email = cs.get("organizer_email")
+                if not is_admin and cs_uid != user_id_str and cs_email != user_email:
+                    continue
+                if search and not _session_matches_search(cs, search):
+                    continue
+                if str(sid) not in matching_active:
+                    matching_active[str(sid)] = cs
+
+            # 2. Check which active sessions are already in DB
+            active_sids = list(matching_active.keys())
+            existing_in_db = set()
+            if active_sids:
+                try:
+                    from tortoise import Tortoise
+                    conn = Tortoise.get_connection("default")
+                    dialect = getattr(conn.capabilities, "dialect", "")
+                    placeholders = ", ".join(["?"] * len(active_sids))
+                    check_sql = f"""
+                    SELECT CAST(session_id AS TEXT) AS session_id FROM interview_sessions WHERE CAST(session_id AS TEXT) IN ({placeholders})
+                    UNION
+                    SELECT CAST(session_id AS TEXT) AS session_id FROM copilot_sessions WHERE CAST(session_id AS TEXT) IN ({placeholders})
+                    """
+                    if dialect == "postgres":
+                        parts = check_sql.split("?")
+                        out = []
+                        for i, part in enumerate(parts[:-1]):
+                            out.append(part)
+                            out.append(f"${i+1}")
+                        out.append(parts[-1])
+                        check_sql = "".join(out)
+                    rows = await conn.execute_query_dict(check_sql, active_sids + active_sids)
+                    existing_in_db = {str(r["session_id"]) for r in rows}
+                except Exception as ex:
+                    logger.warning(f"Error checking active sessions in DB: {ex}")
+
+            unpersisted_active = [
+                {"session_id": sid, "timestamp": matching_active[sid].get("timestamp"), "src": "memory"}
+                for sid in active_sids if sid not in existing_in_db
+            ]
+            unpersisted_active.sort(key=lambda x: (x.get("timestamp") or "", x["session_id"]), reverse=True)
+            k = len(unpersisted_active)
+
+            # 3. Query unified database pagination with LIMIT and OFFSET
+            if k == 0:
+                total, page_keys = await repo.query_unified_page(
+                    user_id=user_id_str,
+                    is_admin=is_admin,
+                    organizer_email=user_email,
+                    search=search,
+                    limit=page_size,
+                    offset=actual_offset,
+                )
+            else:
+                db_total, _ = await repo.query_unified_page(
+                    user_id=user_id_str,
+                    is_admin=is_admin,
+                    organizer_email=user_email,
+                    search=search,
+                    limit=0,
+                    offset=0,
+                )
+                total = db_total + k
+                if actual_offset < k:
+                    in_mem_slice = unpersisted_active[actual_offset : actual_offset + page_size]
+                    needed_db = page_size - len(in_mem_slice)
+                    if needed_db > 0:
+                        _, db_keys = await repo.query_unified_page(
+                            user_id=user_id_str,
+                            is_admin=is_admin,
+                            organizer_email=user_email,
+                            search=search,
+                            limit=needed_db,
+                            offset=0,
+                        )
+                    else:
+                        db_keys = []
+                    page_keys = in_mem_slice + db_keys
+                else:
+                    db_offset = actual_offset - k
+                    _, page_keys = await repo.query_unified_page(
+                        user_id=user_id_str,
+                        is_admin=is_admin,
+                        organizer_email=user_email,
+                        search=search,
+                        limit=page_size,
+                        offset=db_offset,
+                    )
+
+            total_pages = math.ceil(total / page_size) if total > 0 else 0
+            page_sids = [str(item["session_id"]) for item in page_keys]
+
+
+            # 6. Fetch full payloads ONLY for records needed on the current page
+            db_int_records = await repo.load_sessions_by_ids(page_sids)
+            db_cop_records = {}
+            if copilot_repo and hasattr(copilot_repo, "load_sessions_by_ids"):
+                try:
+                    db_cop_records = await copilot_repo.load_sessions_by_ids(page_sids)
+                except Exception as e:
+                    logger.warning(f"Failed to load copilot sessions for page: {e}")
+
+            # 7. Merge and enrich the page records in exact sorted order
+            page_records = []
+            for sid in page_sids:
+                rec = None
+                if sid in db_int_records:
+                    rec = dict(db_int_records[sid])
+
+                # Active voice interview in-memory override
+                if sid in active_sessions:
+                    sess = active_sessions[sid]
+                    if rec is None:
+                        rec = {
+                            "session_id": sid,
+                            "timestamp": sess.get("timestamp"),
+                            "user_id": str(sess.get("user_id") or "") or None,
+                            "organizer_email": sess.get("organizer_email") or user_email,
+                            "organizer": sess.get("organizer_email") or user_email,
+                            "interviewer": sess.get("interviewer"),
+                            "candidate_name": sess.get("candidate_name"),
+                            "jd": sess.get("jd", ""),
+                            "resume": sess.get("resume", ""),
+                            "custom_prompt": sess.get("custom_prompt", ""),
+                            "transcript": sess.get("transcript", [])
+                        }
+                    else:
+                        if sess.get("transcript"):
+                            rec["transcript"] = sess["transcript"]
+                        if sess.get("timestamp"):
+                            rec["timestamp"] = sess["timestamp"]
+
+                # Merge Copilot persisted record
+                if sid in db_cop_records:
+                    cs = db_cop_records[sid]
+                    if rec is None:
+                        rec = dict(cs)
+                    else:
+                        if not rec.get("transcript") and cs.get("transcript"):
+                            rec["transcript"] = cs.get("transcript")
+                        if not rec.get("final_report") and cs.get("final_report"):
+                            rec["final_report"] = cs.get("final_report")
+                        if not rec.get("interviewer") and cs.get("interviewer"):
+                            rec["interviewer"] = cs.get("interviewer")
+                        if not rec.get("organizer_email") and cs.get("organizer_email"):
+                            rec["organizer_email"] = cs["organizer_email"]
+                            rec["organizer"] = cs["organizer_email"]
+
+                # Active copilot in-memory override
+                if sid in copilot_active:
+                    active_c = copilot_active[sid]
+                    engine = active_c.get("engine")
+                    if rec is None:
+                        rec = {
+                            "session_id": sid,
+                            "timestamp": active_c.get("timestamp"),
+                            "user_id": str(active_c.get("user_id") or "") or None,
+                            "organizer_email": active_c.get("organizer_email") or user_email,
+                            "organizer": active_c.get("organizer_email") or user_email,
+                            "interviewer": active_c.get("interviewer"),
+                            "candidate_name": active_c.get("candidate_name"),
+                            "jd": active_c.get("jd", ""),
+                            "resume": active_c.get("resume", ""),
+                            "custom_prompt": active_c.get("custom_prompt", ""),
+                            "transcript": engine.get_transcript() if engine else active_c.get("transcript", []),
+                            "final_report": active_c.get("final_report")
+                        }
+                    else:
+                        rec["transcript"] = engine.get_transcript() if engine else active_c.get("transcript", rec.get("transcript", []))
+                        if "timestamp" in active_c:
+                            rec["timestamp"] = active_c["timestamp"]
+
+                if rec is not None:
+                    rec["interviewer"] = resolve_actual_interviewer(rec)
+                    if not rec.get("organizer_email") and not rec.get("organizer"):
+                        rec["organizer_email"] = "admin@voicebot.com" if is_admin else user_email
+                        rec["organizer"] = rec["organizer_email"]
+                    page_records.append(rec)
+
+            if is_paginated:
+                return {
+                    "items": page_records,
+                    "page": target_page,
+                    "limit": page_size,
+                    "total": total,
+                    "total_pages": total_pages,
+                }
+            return page_records
+
+        # Fallback for mock repositories or environments without key-based methods
+        fetch_limit = (actual_offset + page_size) if page_size else None
         if hasattr(repo, "list_all_sessions"):
             interview_sessions = await repo.list_all_sessions(
                 limit=fetch_limit,
+                offset=0,
                 user_id=user_id_str,
                 is_admin=is_admin,
-                organizer_email=user_email
+                organizer_email=user_email,
+                search=search
             )
         else:
             session_ids = await repo.list_sessions()
@@ -668,16 +902,15 @@ async def list_interviews(
                 try:
                     s_rec = await repo.load_session(sid)
                     if is_admin or (s_rec.get("user_id") == user_id_str) or (s_rec.get("organizer_email") == user_email):
-                        interview_sessions.append(s_rec)
+                        if not search or _session_matches_search(s_rec, search):
+                            interview_sessions.append(s_rec)
                 except Exception:
                     pass
 
-        # Index by session_id for O(1) deduplication and fast merging
         records_by_id: Dict[str, dict] = {
             str(rec.get("session_id")): rec for rec in interview_sessions if rec and rec.get("session_id")
         }
 
-        # Merge active in-memory sessions (override DB if active, obeying RBAC)
         for sid, sess in active_sessions.items():
             sess_uid = str(sess.get("user_id") or "")
             sess_email = sess.get("organizer_email")
@@ -700,38 +933,28 @@ async def list_interviews(
                 "transcript": sess.get("transcript", [])
             }
 
-        # 2. Retrieve and merge persisted Copilot sessions with RBAC
-        copilot_repo = getattr(request.app.state, "copilot_repo", None)
-        if copilot_repo is None:
-            try:
-                from services.copilot.src.services.repository import CopilotRepository
-                copilot_repo = CopilotRepository()
-            except Exception as ce:
-                logger.warning(f"Could not load CopilotRepository: {ce}")
-
-        if copilot_repo:
+        if copilot_repo and hasattr(copilot_repo, "list_sessions"):
             try:
                 copilot_sessions = await copilot_repo.list_sessions(
                     limit=fetch_limit,
+                    offset=0,
                     user_id=user_id_str,
                     is_admin=is_admin,
-                    organizer_email=user_email
+                    organizer_email=user_email,
+                    search=search
                 )
-                copilot_active = getattr(request.app.state, "copilot_sessions", {})
                 for cs in copilot_sessions:
                     cs_id = str(cs.get("session_id", ""))
                     if not cs_id:
                         continue
 
-                    # If active in memory, prefer freshest in-memory transcript
+                    # If active in memory, prefer freshest in-memory transcript & timestamp
                     if cs_id in copilot_active:
                         active_c = copilot_active[cs_id]
                         engine = active_c.get("engine")
-                        live_transcript = engine.get_transcript() if engine else active_c.get("transcript", cs.get("transcript", []))
-                        cs["transcript"] = live_transcript
+                        cs["transcript"] = engine.get_transcript() if engine else active_c.get("transcript", cs.get("transcript", []))
                         if not cs.get("timestamp") and "timestamp" in active_c:
                             cs["timestamp"] = active_c["timestamp"]
-
                     if cs_id not in records_by_id:
                         records_by_id[cs_id] = {
                             "session_id": cs_id,
@@ -768,14 +991,26 @@ async def list_interviews(
             if not rec.get("organizer_email") and not rec.get("organizer"):
                 rec["organizer_email"] = "admin@voicebot.com" if is_admin else user_email
                 rec["organizer"] = rec["organizer_email"]
-            rec["is_ongoing"] = is_session_ongoing(rec["session_id"], rec, active_sessions, copilot_active)
-            rec["timestamp"] = normalize_iso_timestamp(rec.get("timestamp"))
 
-        detailed_records = list(records_by_id.values())
-        detailed_records.sort(key=lambda x: x.get("timestamp") or "", reverse=True)
-        if limit is not None and limit > 0:
-            detailed_records = detailed_records[offset : offset + limit]
-        return detailed_records
+        total = len(records_by_id)
+        total_pages = math.ceil(total / page_size) if total > 0 else 0
+
+        detailed_records = sorted(
+            records_by_id.values(),
+            key=lambda x: (x.get("timestamp") or "", str(x.get("session_id") or "")),
+            reverse=True
+        )
+        sliced_records = detailed_records[actual_offset : actual_offset + page_size]
+
+        if is_paginated:
+            return {
+                "items": sliced_records,
+                "page": target_page,
+                "limit": page_size,
+                "total": total,
+                "total_pages": total_pages,
+            }
+        return sliced_records
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

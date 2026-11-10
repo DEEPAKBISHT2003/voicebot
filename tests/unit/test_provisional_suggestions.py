@@ -396,3 +396,67 @@ async def test_phase1_background_llm_task_preserves_structured_follow_ups(sample
     assert "structured_follow_ups" in sample_engine.assistance
     assert len(sample_engine.assistance["structured_follow_ups"]) == 1
     assert sample_engine.assistance["structured_follow_ups"][0]["id"] == "sugg_test_Q1_0"
+
+@pytest.mark.asyncio
+async def test_older_provisional_questions_retired_to_final_when_new_provisional_generates(sample_engine):
+    """Verify that only the currently active question turn can hold 'provisional' status.
+    Any unconfirmed provisional questions from older turns are automatically retired to 'final',
+    preventing stacking of multiple provisional question pairs."""
+    # 1. Turn 1 generates 2 provisional suggestions for Q1
+    sample_engine._reconcile_follow_up_suggestions(
+        new_suggestions=["Q1 Prov 1", "Q1 Prov 2"],
+        q_id=1,
+        is_provisional=True,
+        task_seq=1
+    )
+    items_q1 = sample_engine.get_assistance()["structured_follow_ups"]
+    assert len(items_q1) == 2
+    assert all(it["status"] == "provisional" for it in items_q1)
+
+    # 2. Candidate moves to Q2 and generates 2 provisional suggestions for Q2
+    sample_engine._reconcile_follow_up_suggestions(
+        new_suggestions=["Q2 Prov 1", "Q2 Prov 2"],
+        q_id=2,
+        is_provisional=True,
+        task_seq=2
+    )
+    items_q2 = sample_engine.get_assistance()["structured_follow_ups"]
+    assert len(items_q2) == 4
+
+    # Only Q2 items may have status 'provisional'
+    q2_items = [it for it in items_q2 if str(it["question_id"]) == "2"]
+    q1_items = [it for it in items_q2 if str(it["question_id"]) == "1"]
+
+    assert len(q2_items) == 2
+    assert all(it["status"] == "provisional" for it in q2_items)
+
+    assert len(q1_items) == 2
+    assert all(it["status"] == "final" for it in q1_items), "Older provisional questions must be retired to 'final'"
+
+    # Exactly 2 provisional questions exist across the entire session
+    prov_count = sum(1 for it in items_q2 if it.get("status") == "provisional")
+    assert prov_count == 2
+
+
+@pytest.mark.asyncio
+async def test_interviewer_interjections_do_not_trigger_provisional_suggestions(sample_engine):
+    """Verify that short interviewer interjections ('And click here', 'OK continue') do NOT
+    hijack question detection or trigger provisional follow-up generation."""
+    # When QA FSM is in idle / waiting state (no active interview question)
+    sample_engine.enable_qa_fsm = True
+    sample_engine.qa_fsm.current_question = None
+
+    # Transcript has an interviewer interjection
+    sample_engine.transcript = [
+        {"turn_id": 1, "speaker": "Interviewer", "speaker_role": "interviewer", "text": "And click here."},
+        {"turn_id": 2, "speaker": "Candidate", "speaker_role": "candidate", "text": "I worked on many projects with Python and databases and machine learning systems " * 5}
+    ]
+
+    with patch.object(sample_engine.copilot_assistant, "generate_provisional_suggestions", new=AsyncMock()) as mock_gen:
+        await sample_engine._check_and_trigger_provisional_suggestions(
+            current_turn=sample_engine.transcript[-1],
+            is_final=True
+        )
+        # Must NOT trigger generation because 'And click here' is not an evaluable interview question
+        mock_gen.assert_not_called()
+

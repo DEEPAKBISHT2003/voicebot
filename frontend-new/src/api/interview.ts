@@ -4,6 +4,8 @@ import type {
   StartSessionResponse,
   InterviewSession,
   SessionStatusResponse,
+  PaginatedInterviewsResponse,
+  ListInterviewsParams,
 } from '../types';
 
 export const startInterview = async (data: StartSessionRequest): Promise<StartSessionResponse> => {
@@ -26,10 +28,29 @@ export const getInterview = async (sessionId: string): Promise<InterviewSession>
   return res.data;
 };
 
-export const listInterviews = async (): Promise<InterviewSession[]> => {
+export const listInterviews = async (
+  params?: ListInterviewsParams
+): Promise<PaginatedInterviewsResponse> => {
+  const queryParams: Record<string, string | number> = {
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 20,
+  };
+
+  if (params?.search && params.search.trim().length > 0) {
+    queryParams.search = params.search.trim();
+  }
+
+  const res = await api.get<PaginatedInterviewsResponse>('/interviews', {
+    params: queryParams,
+  });
+  return res.data;
+};
+
+export const listAllInterviews = async (): Promise<InterviewSession[]> => {
   const res = await api.get<InterviewSession[]>('/interviews');
   return res.data;
 };
+
 
 const getBaseApiUrl = (): string => {
   let url = import.meta.env.VITE_API_URL || '/api';

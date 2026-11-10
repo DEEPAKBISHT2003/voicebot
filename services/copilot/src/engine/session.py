@@ -1840,6 +1840,25 @@ Or when no complete Q/A exists:
                 "reason": f"LLM error: {str(e)}"
             }
 
+    def _is_evaluable_question(self, text: str) -> bool:
+        """Determines if an interviewer utterance is an actual evaluable interview question rather than an interjection."""
+        if not text:
+            return False
+        if hasattr(self, "qa_fsm") and self.qa_fsm:
+            return self.qa_fsm._is_interview_question(text)
+        cleaned = text.strip()
+        words = cleaned.split()
+        if len(words) < 4:
+            return False
+        t_lower = cleaned.lower()
+        if cleaned.endswith("?"):
+            return True
+        return any(
+            t_lower.startswith(qs) for qs in (
+                "can you", "could you", "tell me", "what", "how", "why", "explain", "describe", "walk me through", "introduce"
+            )
+        )
+
     def _initialize_initial_kickoff_follow_ups(self) -> None:
         """Initializes structured follow-ups from precompiled kickoff questions."""
         if not self.initial_suggestions:
@@ -1937,6 +1956,15 @@ Or when no complete Q/A exists:
         kickoff_items = [it for it in other_items if it.get("origin") == "initial_precompiler"]
         other_dynamic = [it for it in other_items if it.get("origin") != "initial_precompiler"]
 
+        # Enforce single active provisional question pair:
+        # Any provisional question from a PREVIOUS turn (different question_id) is no longer
+        # in-flight. Convert its status to "final" so it does not continue displaying
+        # as a live provisional question alongside the new question.
+        for it in other_dynamic:
+            if it.get("status") == "provisional":
+                it["status"] = "final"
+                it["updated_at"] = datetime.datetime.now().isoformat()
+
         # Limit other_dynamic so total active unpinned follow-ups do not exceed 6
         combined = kickoff_items + updated_items + other_dynamic
         self.active_follow_up_items = combined
@@ -1968,16 +1996,23 @@ Or when no complete Q/A exists:
         async with self._provisional_lock:
             interviewer_q = ""
             q_id = None
-            if self.enable_qa_fsm and self.qa_fsm and self.qa_fsm.current_question:
-                q_turn = self.qa_fsm.current_question
-                interviewer_q = q_turn.get("text", "")
-                q_id = q_turn.get("turn_id")
+            if self.enable_qa_fsm and self.qa_fsm:
+                if self.qa_fsm.current_question:
+                    q_turn = self.qa_fsm.current_question
+                    interviewer_q = q_turn.get("text", "")
+                    q_id = q_turn.get("turn_id")
+                else:
+                    # When QA FSM is active, only trigger provisional suggestions if an interview question is active.
+                    # Do not fall back to non-evaluable interviewer interjections (e.g., "OK continue", "click here").
+                    return
             else:
                 for msg in reversed(self.transcript):
                     if msg.get("speaker_role") == "interviewer" or msg.get("speaker") == "Interviewer":
-                        interviewer_q = msg.get("text", "")
-                        q_id = msg.get("turn_id")
-                        break
+                        cand_text = (msg.get("text") or "").strip()
+                        if self._is_evaluable_question(cand_text):
+                            interviewer_q = cand_text
+                            q_id = msg.get("turn_id")
+                            break
 
             if not interviewer_q or q_id is None:
                 return
@@ -2162,11 +2197,13 @@ Or when no complete Q/A exists:
                     return
 
                 self.latest_completed_suggestion_seq = task_seq
-                self.dynamic_suggestions = suggestions
-
-                # Update assistance structure
-                self.assistance["dynamic_suggestions"] = list(suggestions)
-                self.assistance["suggested_follow_up_questions"] = list(suggestions)
+                self._reconcile_follow_up_suggestions(
+                    new_suggestions=suggestions,
+                    q_id=interviewer_turn_id,
+                    pair_id=pair_id,
+                    is_provisional=False,
+                    task_seq=task_seq
+                )
                 if self.initial_suggestions:
                     self.assistance["initial_suggestions"] = list(self.initial_suggestions)
 

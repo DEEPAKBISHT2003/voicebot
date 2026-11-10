@@ -238,4 +238,143 @@ describe('useCopilotAudio - reconcileQuestions regression tests', () => {
     expect(followUps[2].id).toBe('sugg_init_0');
     expect(followUps[3].id).toBe('sugg_init_1');
   });
+
+  it('Solution 1: freezes pinned snapshot in pinned zone while live question in follow-up column updates with candidate context', () => {
+    // 1. Initial state: question is pinned. Both a frozen snapshot and live item exist.
+    const initialQuestions: CopilotQuestionItem[] = [
+      {
+        id: 'pinned_sugg_sess_Q5_0',
+        originalId: 'sugg_sess_Q5_0',
+        type: 'Follow-up',
+        text: 'You mentioned using JWT tokens — how do you handle refresh tokens?', // FROZEN TEXT
+        isPinned: true,
+        timestamp: 1730000000,
+        status: 'provisional',
+        version: 1,
+      },
+      {
+        id: 'sugg_sess_Q5_0',
+        type: 'Follow-up',
+        text: 'You mentioned using JWT tokens — how do you handle refresh tokens?',
+        isPinned: true,
+        timestamp: 1730000000,
+        status: 'provisional',
+        version: 1,
+      },
+    ];
+
+    // 2. Candidate answers further: backend delivers an updated context-refined version of sugg_sess_Q5_0
+    const assist: CopilotAssistance = {
+      suggested_follow_up_questions: [],
+      suggested_practical_questions: [],
+      missing_concepts: [],
+      verification_questions: [],
+      recommended_next_topic: '',
+      interview_notes: [],
+      current_candidate_understanding: '',
+      structured_follow_ups: [
+        {
+          id: 'sugg_sess_Q5_0',
+          text: 'How do you handle JWT secret rotation across multiple API gateways?', // NEW TEXT
+          status: 'final',
+          version: 2,
+          is_asked: false,
+          is_dismissed: false,
+        },
+      ],
+    };
+
+    const result = reconcileQuestions(initialQuestions, assist);
+
+    // Verify Frozen Pinned Snapshot:
+    const pinnedSnapshot = result.find((q) => q.id === 'pinned_sugg_sess_Q5_0');
+    expect(pinnedSnapshot).toBeDefined();
+    expect(pinnedSnapshot?.text).toBe(
+      'You mentioned using JWT tokens — how do you handle refresh tokens?'
+    ); // Must remain 100% frozen!
+    expect(pinnedSnapshot?.isPinned).toBe(true);
+
+    // Verify Live Question in Follow-up Column:
+    const liveFollowUp = result.find((q) => q.id === 'sugg_sess_Q5_0');
+    expect(liveFollowUp).toBeDefined();
+    expect(liveFollowUp?.text).toBe(
+      'How do you handle JWT secret rotation across multiple API gateways?'
+    ); // Live card must update!
+    expect(liveFollowUp?.status).toBe('final');
+    expect(liveFollowUp?.version).toBe(2);
+    expect(liveFollowUp?.isPinned).toBe(true); // Retains pinned indicator in column
+  });
+
+  it('Solution 1: orders most relevant follow-up questions at the top (active provisional -> dynamic final -> kickoff)', () => {
+    const assist: CopilotAssistance = {
+      suggested_follow_up_questions: [],
+      suggested_practical_questions: [],
+      missing_concepts: [],
+      verification_questions: [],
+      recommended_next_topic: '',
+      interview_notes: [],
+      current_candidate_understanding: '',
+      structured_follow_ups: [
+        {
+          id: 'sugg_init_0',
+          text: 'Tell me about your experience with .NET Core.',
+          status: 'final',
+          version: 1,
+        },
+        {
+          id: 'sugg_init_1',
+          text: 'What was your main role in your previous company?',
+          status: 'final',
+          version: 1,
+        },
+        {
+          id: 'sugg_sess_Q5_0',
+          text: 'How did you configure DbContext in DI?',
+          status: 'final',
+          version: 1,
+        },
+        {
+          id: 'sugg_sess_Q5_1',
+          text: 'Can you describe the repository pattern you used?',
+          status: 'final',
+          version: 1,
+        },
+        {
+          id: 'sugg_sess_Q12_0',
+          text: 'You mentioned using Moq — what mocks did you create for Web API?',
+          status: 'provisional',
+          version: 1,
+        },
+        {
+          id: 'sugg_sess_Q12_1',
+          text: 'How did you structure your NUnit tests?',
+          status: 'provisional',
+          version: 1,
+        },
+      ],
+    };
+
+    const result = reconcileQuestions([], assist);
+    const liveFollowUps = result.filter(
+      (q) => q.type === 'Follow-up' && !q.id.startsWith('pinned_')
+    );
+
+    expect(liveFollowUps).toHaveLength(6);
+
+    // Active provisional questions MUST be at the very top
+    expect(liveFollowUps[0].id).toBe('sugg_sess_Q12_0');
+    expect(liveFollowUps[0].status).toBe('provisional');
+    expect(liveFollowUps[1].id).toBe('sugg_sess_Q12_1');
+    expect(liveFollowUps[1].status).toBe('provisional');
+
+    // Confirmed dynamic follow-ups follow below
+    expect(liveFollowUps[2].id).toBe('sugg_sess_Q5_0');
+    expect(liveFollowUps[2].status).toBe('final');
+    expect(liveFollowUps[3].id).toBe('sugg_sess_Q5_1');
+    expect(liveFollowUps[3].status).toBe('final');
+
+    // Baseline kickoff questions are at the bottom
+    expect(liveFollowUps[4].id).toBe('sugg_init_0');
+    expect(liveFollowUps[5].id).toBe('sugg_init_1');
+  });
 });
