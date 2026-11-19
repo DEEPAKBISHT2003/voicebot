@@ -755,9 +755,7 @@ export const CopilotSession: React.FC = () => {
 
           {/* Pinned Questions Section (if any question is pinned) */}
           {(() => {
-            const pinnedList = questions.filter(
-              (q) => q.id.startsWith('pinned_') || (q.isPinned && !questions.some((o) => o.id === `pinned_${q.id}`))
-            );
+            const pinnedList = questions.filter((q) => q.isPinned);
             if (pinnedList.length === 0) return null;
             return (
               <div className="bg-amber-50/70 rounded-xl p-4 border border-amber-200 shadow-sm space-y-3">
@@ -808,7 +806,7 @@ export const CopilotSession: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* Column 1: Follow-up Questions */}
             {(() => {
-              const list = questions.filter((q) => q.type === 'Follow-up' && !q.id.startsWith('pinned_'));
+              const list = questions.filter((q) => q.type === 'Follow-up');
               const ACTIVE_LIMIT = 5;
               const activeList = list.slice(0, ACTIVE_LIMIT);
               const earlierList = list.slice(ACTIVE_LIMIT);
@@ -911,7 +909,7 @@ export const CopilotSession: React.FC = () => {
 
             {/* Column 2: Verification Questions */}
             {(() => {
-              const list = questions.filter((q) => q.type === 'Verification' && !q.id.startsWith('pinned_'));
+              const list = questions.filter((q) => q.type === 'Verification');
               return (
                 <div className="bg-secondary rounded-xl p-4 border border-border-gray shadow-sm flex flex-col gap-3 min-h-[300px]">
                   <h3 className="font-bold text-primary flex items-center justify-between text-xs uppercase tracking-wider border-b border-border-gray pb-2.5">
@@ -963,7 +961,7 @@ export const CopilotSession: React.FC = () => {
 
             {/* Column 3: Scenario Questions */}
             {(() => {
-              const list = questions.filter((q) => q.type === 'Scenario' && !q.id.startsWith('pinned_'));
+              const list = questions.filter((q) => q.type === 'Scenario');
               return (
                 <div className="bg-secondary rounded-xl p-4 border border-border-gray shadow-sm flex flex-col gap-3 min-h-[300px]">
                   <h3 className="font-bold text-primary flex items-center justify-between text-xs uppercase tracking-wider border-b border-border-gray pb-2.5">
