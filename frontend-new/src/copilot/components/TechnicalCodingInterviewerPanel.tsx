@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Lightbulb,
   RotateCcw,
+  Loader2,
 } from 'lucide-react';
 import {
   getTechnicalQuestions,
@@ -33,7 +34,6 @@ import {
   recommendNextTechnicalQuestion,
   controlTechnicalCodingRound,
   type InterviewerQuestion,
-  type QuestionGenerationPayload,
   type QuestionUpdatePayload,
   type QuestionRecommendation,
 } from '../../api/copilot';
@@ -57,12 +57,7 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   // Advisory Recommendation State
   const [recommendation, setRecommendation] = useState<QuestionRecommendation | null>(null);
 
-  // AI Generator Modal
-  const [showGenerateModal, setShowGenerateModal] = useState<boolean>(false);
-  const [genDifficulty, setGenDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
-  const [genTopics, setGenTopics] = useState<string>('Arrays, Hash Maps, Strings');
-  const [genCount, setGenCount] = useState<number>(2);
-  const [genInstructions, setGenInstructions] = useState<string>('');
+  // AI Generator Loading State
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
 
   // Question Inspector / Editor Modal
@@ -131,23 +126,15 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
     }
   };
 
-  // AI Question Generation Handler
-  const handleGenerateQuestions = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // 1-Click AI Question Generation Handler (uses uploaded JD & Resume from interview session)
+  const handleGenerateQuestions = async () => {
+    if (isGenerating) return;
     setIsGenerating(true);
     setError(null);
 
-    const payload: QuestionGenerationPayload = {
-      difficulty: genDifficulty,
-      topics: genTopics.split(',').map((t) => t.trim()).filter(Boolean),
-      number_of_questions: genCount,
-      custom_instructions: genInstructions.trim() || undefined,
-    };
-
     try {
-      const newQuestions = await generateTechnicalQuestions(sessionId, payload);
+      const newQuestions = await generateTechnicalQuestions(sessionId, {});
       setQuestions(newQuestions);
-      setShowGenerateModal(false);
       flashSuccess(`Generated ${newQuestions.length} technical coding question(s) via AI.`);
       await loadRecommendation();
     } catch (err: any) {
@@ -363,12 +350,22 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
           )}
 
           <button
-            onClick={() => setShowGenerateModal(true)}
+            onClick={handleGenerateQuestions}
+            disabled={isGenerating}
             data-testid="generate-questions-btn"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shadow-sm"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shadow-sm disabled:opacity-75 disabled:cursor-not-allowed"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            Generate Questions
+            {isGenerating ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Generating...
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-3.5 w-3.5" />
+                Generate Questions
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -439,11 +436,21 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
               Click <strong className="text-indigo-600">Generate Questions</strong> to have AI synthesize tailored coding problems, starter templates, and test cases based on the job description.
             </p>
             <button
-              onClick={() => setShowGenerateModal(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs"
+              onClick={handleGenerateQuestions}
+              disabled={isGenerating}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs disabled:opacity-75 disabled:cursor-not-allowed"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              Generate Questions via AI
+              {isGenerating ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Generating...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Generate Questions via AI
+                </>
+              )}
             </button>
           </div>
         ) : (
@@ -602,104 +609,6 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
           </div>
         )}
       </div>
-
-      {/* AI Question Generation Modal */}
-      {showGenerateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-fade-in backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-gray-100">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-5 w-5 text-indigo-600" />
-                <h3 className="text-sm font-bold text-gray-900">Generate AI Coding Questions</h3>
-              </div>
-              <button
-                onClick={() => setShowGenerateModal(false)}
-                className="text-gray-400 hover:text-gray-600"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleGenerateQuestions} className="space-y-4 text-xs">
-              <div className="space-y-1">
-                <label className="font-semibold text-gray-700 block">Difficulty</label>
-                <select
-                  value={genDifficulty}
-                  onChange={(e) => setGenDifficulty(e.target.value as any)}
-                  className="w-full rounded-lg border border-gray-300 p-2 text-xs bg-white text-gray-800"
-                >
-                  <option value="easy">Easy (Fundamentals & Arrays)</option>
-                  <option value="medium">Medium (Data Structures & Algorithms)</option>
-                  <option value="hard">Hard (Advanced Optimization & Edge Cases)</option>
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-semibold text-gray-700 block">Focus Topics</label>
-                <input
-                  type="text"
-                  value={genTopics}
-                  onChange={(e) => setGenTopics(e.target.value)}
-                  placeholder="e.g. Arrays, Trees, Dynamic Programming"
-                  className="w-full rounded-lg border border-gray-300 p-2 text-xs text-gray-800"
-                />
-                <span className="text-[10px] text-gray-400">Comma-separated algorithmic themes.</span>
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-semibold text-gray-700 block">Number of Questions</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={genCount}
-                  onChange={(e) => setGenCount(Number(e.target.value))}
-                  className="w-full rounded-lg border border-gray-300 p-2 text-xs text-gray-800"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-semibold text-gray-700 block">Custom Interviewer Prompt (Optional)</label>
-                <textarea
-                  value={genInstructions}
-                  onChange={(e) => setGenInstructions(e.target.value)}
-                  rows={2}
-                  placeholder="e.g. Include real-world ecommerce scenario, emphasize memory efficiency"
-                  className="w-full rounded-lg border border-gray-300 p-2 text-xs text-gray-800"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
-                <button
-                  type="button"
-                  onClick={() => setShowGenerateModal(false)}
-                  disabled={isGenerating}
-                  className="px-3 py-1.5 rounded-lg border border-gray-200 text-gray-600 font-semibold hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isGenerating}
-                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold inline-flex items-center gap-1.5 shadow-sm"
-                >
-                  {isGenerating ? (
-                    <>
-                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                      Generating...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Generate
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Question Inspector / Editor Modal */}
       {selectedQuestion && (

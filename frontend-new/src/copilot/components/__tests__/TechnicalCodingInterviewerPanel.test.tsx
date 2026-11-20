@@ -159,7 +159,7 @@ describe('TechnicalCodingInterviewerPanel Component', () => {
     });
   });
 
-  it('6. Opens AI Question Generator modal and generates new questions', async () => {
+  it('6. Generates AI coding questions in 1-click without a modal popup', async () => {
     vi.mocked(copilotApi.generateTechnicalQuestions).mockResolvedValue([
       ...mockQuestions,
       {
@@ -186,13 +186,11 @@ describe('TechnicalCodingInterviewerPanel Component', () => {
     const generateBtn = screen.getByTestId('generate-questions-btn');
     fireEvent.click(generateBtn);
 
-    expect(screen.getByText('Generate AI Coding Questions')).toBeInTheDocument();
-
-    const submitBtn = screen.getByRole('button', { name: /^Generate$/i });
-    fireEvent.click(submitBtn);
+    // Verify modal does not exist and API is called directly with empty payload
+    expect(screen.queryByText('Generate AI Coding Questions')).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(copilotApi.generateTechnicalQuestions).toHaveBeenCalledWith('sess-123', expect.any(Object));
+      expect(copilotApi.generateTechnicalQuestions).toHaveBeenCalledWith('sess-123', {});
     });
   });
 });
