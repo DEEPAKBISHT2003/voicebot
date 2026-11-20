@@ -76,7 +76,11 @@ class TechnicalQuestionService:
         if not isinstance(raw_data, dict):
             raw_data = {}
 
-        # Safely extract visible examples
+        # Extract input and expected output
+        cand_input = raw_data.get("input")
+        cand_expected_output = raw_data.get("expected_output")
+
+        # Safely extract visible examples (backward compatibility)
         raw_examples = raw_data.get("examples") or raw_data.get("sample_test_cases") or []
         sanitized_examples = []
         if isinstance(raw_examples, list):
@@ -88,11 +92,11 @@ class TechnicalQuestionService:
                         "explanation": str(ex.get("explanation", "")) if ex.get("explanation") else None,
                     })
 
-        # Safely extract constraints
+        # Safely extract constraints (backward compatibility)
         raw_constraints = raw_data.get("constraints") or []
         sanitized_constraints = [str(c) for c in raw_constraints] if isinstance(raw_constraints, list) else []
 
-        # Safely extract starter code templates
+        # Safely extract starter code templates (backward compatibility)
         starter_code = raw_data.get("starter_code")
         if isinstance(starter_code, dict):
             clean_starter = {str(k): str(v) for k, v in starter_code.items()}
@@ -104,13 +108,15 @@ class TechnicalQuestionService:
             "question_number": int(q.question_number),
             "title": str(q.title),
             "description": str(q.description),
+            "input": cand_input,
+            "expected_output": cand_expected_output,
             "difficulty": str(q.difficulty),
             "topic": str(q.topic) if q.topic else None,
-            "examples": sanitized_examples,
-            "constraints": sanitized_constraints,
+            "examples": sanitized_examples if sanitized_examples else None,
+            "constraints": sanitized_constraints if sanitized_constraints else None,
             "expected_input_format": str(raw_data["expected_input_format"]) if raw_data.get("expected_input_format") else None,
             "expected_output_format": str(raw_data["expected_output_format"]) if raw_data.get("expected_output_format") else None,
-            "starter_code": clean_starter,
+            "starter_code": clean_starter if clean_starter else None,
             "published_at": q.published_at.isoformat() if q.published_at else None,
         }
 
@@ -130,6 +136,8 @@ class TechnicalQuestionService:
             "question_number": int(q.question_number),
             "title": str(q.title),
             "description": str(q.description),
+            "input": raw_data.get("input"),
+            "expected_output": raw_data.get("expected_output"),
             "difficulty": str(q.difficulty),
             "topic": str(q.topic) if q.topic else None,
             "status": str(q.status),
@@ -205,14 +213,16 @@ class TechnicalQuestionService:
                 q_obj.title = f"{q_obj.title} (Variation)"
 
             q_data = {
+                "input": q_obj.input,
+                "expected_output": q_obj.expected_output,
                 "supported_languages": q_obj.supported_languages,
                 "input_format": q_obj.input_format,
                 "output_format": q_obj.output_format,
                 "constraints": q_obj.constraints,
-                "examples": [ex.dict() for ex in q_obj.examples],
-                "starter_code": q_obj.starter_code,
-                "visible_test_cases": [vt.dict() for vt in q_obj.visible_test_cases],
-                "hidden_test_cases": [ht.dict() for ht in q_obj.hidden_test_cases],
+                "examples": [ex.dict() for ex in q_obj.examples] if q_obj.examples else [],
+                "starter_code": q_obj.starter_code or {},
+                "visible_test_cases": [vt.dict() for vt in q_obj.visible_test_cases] if q_obj.visible_test_cases else [],
+                "hidden_test_cases": [ht.dict() for ht in q_obj.hidden_test_cases] if q_obj.hidden_test_cases else [],
                 "solution_approach": q_obj.solution_approach,
                 "expected_time_complexity": q_obj.expected_time_complexity,
                 "expected_space_complexity": q_obj.expected_space_complexity,
@@ -269,6 +279,10 @@ class TechnicalQuestionService:
         new_diff = update_data.difficulty if update_data.difficulty is not None else q.difficulty
         new_topic = update_data.topic if update_data.topic is not None else q.topic
 
+        if update_data.input is not None:
+            q_data["input"] = update_data.input
+        if update_data.expected_output is not None:
+            q_data["expected_output"] = update_data.expected_output
         if update_data.constraints is not None:
             q_data["constraints"] = update_data.constraints
         if update_data.examples is not None:

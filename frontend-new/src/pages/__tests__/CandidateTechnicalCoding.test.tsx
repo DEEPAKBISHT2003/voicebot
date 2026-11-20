@@ -234,18 +234,10 @@ describe('CandidateTechnicalCoding Component', () => {
       question: {
         id: 'q-uuid-1',
         question_number: 1,
-        title: 'Valid Palindrome',
-        description: 'Given a string s, return true if it is a palindrome, or false otherwise.',
-        difficulty: 'easy',
-        topic: 'Strings',
-        examples: [
-          { input: 's = "A man, a plan, a canal: Panama"', output: 'true', explanation: '"amanaplanacanalpanama" is a palindrome.' },
-        ],
-        constraints: ['1 <= s.length <= 2 * 10^5'],
-        starter_code: {
-          python: 'def isPalindrome(s: str) -> bool:\n    pass',
-          javascript: 'function isPalindrome(s) {\n}',
-        },
+        title: 'Reverse Words in a String',
+        description: 'Given a string containing multiple words, reverse the order of the words and return the resulting string.',
+        input: ['i am good boy'],
+        expected_output: ['boy good am i'],
       },
     });
 
@@ -257,15 +249,18 @@ describe('CandidateTechnicalCoding Component', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('candidate-state-valid')).toBeInTheDocument();
-      expect(screen.getByTestId('problem-title')).toHaveTextContent('Valid Palindrome');
-      expect(screen.getByTestId('problem-difficulty')).toHaveTextContent('easy');
-      expect(screen.getByText('Strings')).toBeInTheDocument();
-      expect(screen.getByTestId('problem-description')).toHaveTextContent('Given a string s, return true if it is a palindrome');
-      expect(screen.getByTestId('problem-examples')).toBeInTheDocument();
-      expect(screen.getByTestId('problem-constraints')).toHaveTextContent('1 <= s.length <= 2 * 10^5');
+      expect(screen.getByTestId('problem-title')).toHaveTextContent('Reverse Words in a String');
+      expect(screen.queryByTestId('problem-difficulty')).not.toBeInTheDocument();
+      expect(screen.getByTestId('problem-description')).toHaveTextContent('Given a string containing multiple words');
+      expect(screen.getByTestId('problem-input')).toHaveTextContent('boy');
+      expect(screen.getByTestId('problem-expected-output')).toHaveTextContent('boy good am i');
+      expect(screen.queryByTestId('problem-examples')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('problem-constraints')).not.toBeInTheDocument();
       const editorMock = screen.getByTestId('monaco-editor-mock');
       expect(editorMock).toHaveAttribute('data-language', 'python');
-      expect(screen.getByTestId('monaco-editor-textarea')).toHaveValue('def isPalindrome(s: str) -> bool:\n    pass');
+      expect(screen.getByTestId('monaco-editor-textarea')).toHaveValue(
+        `# Write your Python solution below\n# Available: Python 3\n\n`
+      );
     });
   });
 
@@ -824,9 +819,9 @@ describe('CandidateTechnicalCoding Component', () => {
 
       await waitFor(() => {
         expect(screen.getByTestId('problem-title')).toHaveTextContent('LRU Cache Implementation');
-        expect(screen.getByTestId('problem-difficulty')).toHaveTextContent(/hard/i);
+        expect(screen.queryByTestId('problem-difficulty')).not.toBeInTheDocument();
         expect(screen.getByTestId('problem-description')).toHaveTextContent('Least Recently Used');
-        expect(screen.getByTestId('problem-examples')).toBeInTheDocument();
+        expect(screen.queryByTestId('problem-examples')).not.toBeInTheDocument();
       });
     } finally {
       globalThis.WebSocket = OriginalWebSocket;
@@ -928,7 +923,46 @@ describe('CandidateTechnicalCoding Component', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('problem-title')).toHaveTextContent('Minimal Question');
-      expect(screen.getByTestId('problem-difficulty')).toHaveTextContent(/medium/i);
+      expect(screen.queryByTestId('problem-difficulty')).not.toBeInTheDocument();
+    });
+  });
+
+  it('24. Renders clean problem with given input, expected output, and neutral starter code', async () => {
+    window.location.hash = '#token=test-io-clean-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-clean-io',
+      candidate_name: 'Grace Hopper',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-clean-io',
+        question_number: 1,
+        title: 'Normalize Column Names',
+        description: 'Normalize incoming columns to snake_case.',
+        difficulty: 'easy',
+        expected_input_format: '["User ID", "user-id", " user_id "]',
+        expected_output_format: '["user_id", "user_id_2", "user_id_3"]',
+        starter_code: {},
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-io-clean-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('problem-title')).toHaveTextContent('Normalize Column Names');
+      expect(screen.getByTestId('problem-io-format')).toBeInTheDocument();
+      expect(screen.getByText('["User ID", "user-id", " user_id "]')).toBeInTheDocument();
+      expect(screen.getByText('["user_id", "user_id_2", "user_id_3"]')).toBeInTheDocument();
+      expect(screen.getByTestId('monaco-editor-textarea')).toHaveValue(
+        '# Write your Python solution below\n# Available: Python 3\n\n'
+      );
     });
   });
 });

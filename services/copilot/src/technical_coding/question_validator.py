@@ -64,8 +64,8 @@ class QuestionValidator:
         elif len(clean_desc) > MAX_DESCRIPTION_LENGTH:
             errors.append(f"Question description cannot exceed {MAX_DESCRIPTION_LENGTH} characters.")
 
-        # 3. Difficulty validation
-        clean_diff = (difficulty or "").strip().lower()
+        # 3. Difficulty validation (defaults to 'medium' if omitted)
+        clean_diff = (difficulty or "medium").strip().lower()
         allowed_diffs = {d.value for d in CodingDifficulty}
         if clean_diff not in allowed_diffs:
             errors.append(f"Invalid difficulty '{difficulty}'. Allowed: {sorted(allowed_diffs)}")
@@ -76,25 +76,22 @@ class QuestionValidator:
             errors.append("Question metadata must be a valid object.")
             return False, errors
 
-        # 5. Language support & starter code
-        target_langs = supported_languages or [ProgrammingLanguage.PYTHON.value, ProgrammingLanguage.JAVASCRIPT.value]
-        starter_code = q_data.get("starter_code") or {}
-        if not isinstance(starter_code, dict):
-            errors.append("Starter code must be a dictionary mapping language to template string.")
-        else:
-            for lang in target_langs:
-                clean_lang = (lang or "").lower().strip()
-                code_template = starter_code.get(clean_lang)
-                if not code_template or not str(code_template).strip():
-                    errors.append(f"Starter code template missing for required language: '{clean_lang}'.")
-                elif len(str(code_template)) > MAX_STARTER_CODE_LENGTH:
-                    errors.append(f"Starter code for '{clean_lang}' exceeds maximum length ({MAX_STARTER_CODE_LENGTH} characters).")
+        # 5. Input and Expected Output validation
+        if "input" in q_data and q_data.get("input") is None:
+            errors.append("Question input cannot be None.")
+        if "expected_output" in q_data and q_data.get("expected_output") is None:
+            errors.append("Question expected output cannot be None.")
 
-        # 6. Examples validation
+        # 5. Language support & starter code (optional)
+        starter_code = q_data.get("starter_code")
+        if starter_code and isinstance(starter_code, dict):
+            for lang, code_template in starter_code.items():
+                if code_template and len(str(code_template)) > MAX_STARTER_CODE_LENGTH:
+                    errors.append(f"Starter code for '{lang}' exceeds maximum length ({MAX_STARTER_CODE_LENGTH} characters).")
+
+        # 6. Examples validation (optional)
         examples = q_data.get("examples") or []
-        if not isinstance(examples, list) or len(examples) == 0:
-            errors.append("At least one problem example with input and expected output must be provided.")
-        else:
+        if examples and isinstance(examples, list):
             for idx, ex in enumerate(examples, 1):
                 if not isinstance(ex, dict):
                     errors.append(f"Example {idx} is not a valid object.")
@@ -104,13 +101,11 @@ class QuestionValidator:
                 if ex.get("output") is None or str(ex.get("output")).strip() == "":
                     errors.append(f"Example {idx} missing required 'output'.")
 
-        # 7. Test cases validation (visible & hidden)
+        # 7. Test cases validation (optional)
         visible_tests = q_data.get("visible_test_cases") or []
         hidden_tests = q_data.get("hidden_test_cases") or []
 
-        if not isinstance(visible_tests, list) or len(visible_tests) == 0:
-            errors.append("At least one visible test case must be provided.")
-        else:
+        if visible_tests and isinstance(visible_tests, list):
             for idx, vt in enumerate(visible_tests, 1):
                 if not isinstance(vt, dict):
                     errors.append(f"Visible test case {idx} is invalid.")
@@ -120,9 +115,7 @@ class QuestionValidator:
                 if vt.get("expected_output") is None:
                     errors.append(f"Visible test case {idx} missing 'expected_output'.")
 
-        if not isinstance(hidden_tests, list) or len(hidden_tests) == 0:
-            errors.append("At least one hidden test case must be provided for evaluation.")
-        else:
+        if hidden_tests and isinstance(hidden_tests, list):
             for idx, ht in enumerate(hidden_tests, 1):
                 if not isinstance(ht, dict):
                     errors.append(f"Hidden test case {idx} is invalid.")
@@ -132,7 +125,7 @@ class QuestionValidator:
                 if ht.get("expected_output") is None:
                     errors.append(f"Hidden test case {idx} missing 'expected_output'.")
 
-        total_tests = len(visible_tests) + len(hidden_tests)
+        total_tests = (len(visible_tests) if isinstance(visible_tests, list) else 0) + (len(hidden_tests) if isinstance(hidden_tests, list) else 0)
         if total_tests > MAX_TEST_CASES:
             errors.append(f"Total number of test cases ({total_tests}) exceeds limit of {MAX_TEST_CASES}.")
 

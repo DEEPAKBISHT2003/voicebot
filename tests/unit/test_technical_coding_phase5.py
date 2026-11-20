@@ -169,27 +169,49 @@ def test_validator_difficulty_checks():
 def test_validator_starter_code_checks():
     data = sample_valid_question_data()
 
-    # Missing JavaScript starter code
-    bad_data = dict(data["question_data"])
-    bad_data["starter_code"] = {"python": "def foo(): pass"}
+    # Empty starter code is allowed
+    empty_starter_data = dict(data["question_data"])
+    empty_starter_data["starter_code"] = {}
+    is_valid, errors = QuestionValidator.validate_question_data(
+        title=data["title"],
+        description=data["description"],
+        difficulty=data["difficulty"],
+        question_data=empty_starter_data,
+    )
+    assert is_valid is True
 
+    # Overly long starter code rejected
+    bad_data = dict(data["question_data"])
+    bad_data["starter_code"] = {"python": "x" * 6000}
     is_valid, errors = QuestionValidator.validate_question_data(
         title=data["title"],
         description=data["description"],
         difficulty=data["difficulty"],
         question_data=bad_data,
-        supported_languages=["python", "javascript"],
     )
     assert is_valid is False
-    assert any("Starter code template missing for required language: 'javascript'" in e for e in errors)
+    assert any("exceeds maximum length" in e for e in errors)
 
 
 def test_validator_examples_and_test_cases():
     data = sample_valid_question_data()
 
-    # Missing examples
+    # Empty examples and test cases are now allowed
+    empty_data = dict(data["question_data"])
+    empty_data["examples"] = []
+    empty_data["visible_test_cases"] = []
+    empty_data["hidden_test_cases"] = []
+    is_valid, errors = QuestionValidator.validate_question_data(
+        title=data["title"],
+        description=data["description"],
+        difficulty=data["difficulty"],
+        question_data=empty_data,
+    )
+    assert is_valid is True
+
+    # Malformed example (missing input/output) fails
     bad_data = dict(data["question_data"])
-    bad_data["examples"] = []
+    bad_data["examples"] = [{"input": ""}]
     is_valid, errors = QuestionValidator.validate_question_data(
         title=data["title"],
         description=data["description"],
@@ -197,19 +219,19 @@ def test_validator_examples_and_test_cases():
         question_data=bad_data,
     )
     assert is_valid is False
-    assert any("At least one problem example" in e for e in errors)
+    assert any("missing required 'input'" in e for e in errors)
 
-    # Missing hidden test cases
-    bad_data2 = dict(data["question_data"])
-    bad_data2["hidden_test_cases"] = []
+    # Malformed hidden test case fails
+    bad_test_data = dict(data["question_data"])
+    bad_test_data["hidden_test_cases"] = [{"input": "abc"}]  # missing expected_output
     is_valid, errors = QuestionValidator.validate_question_data(
         title=data["title"],
         description=data["description"],
         difficulty=data["difficulty"],
-        question_data=bad_data2,
+        question_data=bad_test_data,
     )
     assert is_valid is False
-    assert any("At least one hidden test case must be provided" in e for e in errors)
+    assert any("missing 'expected_output'" in e for e in errors)
 
 
 def test_validator_assert_valid_for_publishing():
@@ -258,8 +280,8 @@ def test_ai_generator_build_prompt():
     gen = AITechnicalQuestionGenerator(api_key="mock-key", base_url="http://mock-llm")
     sys_prompt = gen._build_system_prompt()
     assert "Principal Software Engineer" in sys_prompt
-    assert "Starter Code" in sys_prompt
-    assert "Hidden Test Cases" in sys_prompt
+    assert "Input" in sys_prompt
+    assert "Expected Output" in sys_prompt
 
     user_prompt = gen._build_user_prompt(
         job_description=None,
@@ -271,7 +293,7 @@ def test_ai_generator_build_prompt():
         custom_instructions=None,
     )
     assert "Emphasize these algorithmic topics: Arrays, Hash Maps." in user_prompt
-    assert "Generate 2 coding question(s) with target difficulty 'medium'." in user_prompt
+    assert "Generate 2 coding question(s)." in user_prompt
     assert "Target programming languages: python, javascript." in user_prompt
 
 
@@ -280,36 +302,10 @@ def test_ai_generator_generate_questions_success():
     mock_llm_payload = {
         "questions": [
             {
-                "title": "Reverse Linked List",
-                "description": "Given the head of a singly linked list, reverse the list, and return the reversed list.",
-                "difficulty": "easy",
-                "topic": "Linked Lists",
-                "supported_languages": ["python", "javascript"],
-                "input_format": "Head node of singly linked list",
-                "output_format": "Head node of reversed linked list",
-                "constraints": ["The number of nodes in the list is the range [0, 5000]."],
-                "examples": [
-                    {
-                        "input": "head = [1,2,3,4,5]",
-                        "output": "[5,4,3,2,1]",
-                        "explanation": "List is reversed in place.",
-                    }
-                ],
-                "starter_code": {
-                    "python": "def reverseList(head):\n    pass\n",
-                    "javascript": "function reverseList(head) {\n    return null;\n}\n",
-                },
-                "visible_test_cases": [
-                    {"input": "[1,2,3,4,5]", "expected_output": "[5,4,3,2,1]"}
-                ],
-                "hidden_test_cases": [
-                    {"input": "[]", "expected_output": "[]"},
-                    {"input": "[1]", "expected_output": "[1]"}
-                ],
-                "solution_approach": "Iterative three-pointer reversal approach.",
-                "time_complexity": "O(n)",
-                "space_complexity": "O(1)",
-                "evaluation_guidance": "Look for clean pointer handling without creating extra nodes.",
+                "title": "Reverse Words in a String",
+                "description": "Given a string containing multiple words, reverse the order of the words and return the resulting string.",
+                "input": ["i am good boy"],
+                "expected_output": ["boy good am i"],
             }
         ]
     }
@@ -337,16 +333,16 @@ def test_ai_generator_generate_questions_success():
          patch("asyncio.wait_for", side_effect=fake_wait_for):
         questions = run_async(gen.generate_questions(
             session_id=str(uuid.uuid4()),
-            topics=["Linked Lists"],
+            topics=["Strings"],
             difficulty="easy",
             number_of_questions=1,
         ))
 
         assert len(questions) == 1
-        assert questions[0].title == "Reverse Linked List"
+        assert questions[0].title == "Reverse Words in a String"
+        assert questions[0].input == ["i am good boy"]
+        assert questions[0].expected_output == ["boy good am i"]
         assert questions[0].difficulty == "easy"
-        assert "python" in questions[0].starter_code
-        assert "javascript" in questions[0].starter_code
         assert mock_usage.called
 
 

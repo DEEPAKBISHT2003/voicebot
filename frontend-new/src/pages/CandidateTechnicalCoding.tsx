@@ -41,19 +41,11 @@ type ValidationState =
 const DEFAULT_PYTHON_STARTER = `# Write your Python solution below
 # Available: Python 3
 
-def solution():
-    """
-    Implement your solution here.
-    """
-    pass
 `;
 
 const DEFAULT_JS_STARTER = `// Write your JavaScript solution below
 // Available: Node.js / ES6+
 
-function solution() {
-  // Implement your solution here
-}
 `;
 
 export const CandidateTechnicalCoding: React.FC = () => {
@@ -706,28 +698,6 @@ export const CandidateTechnicalCoding: React.FC = () => {
                   <span className="text-[11px] font-mono text-slate-400 font-semibold">
                     Question #{question.question_number || 1}
                   </span>
-                  <div className="flex items-center gap-2">
-                    {/* Difficulty Badge */}
-                    <span
-                      data-testid="problem-difficulty"
-                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
-                        (question.difficulty || 'medium').toLowerCase() === 'easy'
-                          ? 'bg-emerald-950/80 text-emerald-400 border-emerald-800/60'
-                          : (question.difficulty || 'medium').toLowerCase() === 'hard'
-                          ? 'bg-rose-950/80 text-rose-400 border-rose-800/60'
-                          : 'bg-amber-950/80 text-amber-400 border-amber-800/60'
-                      }`}
-                    >
-                      {question.difficulty || 'medium'}
-                    </span>
-
-                    {/* Topic Badge */}
-                    {question.topic && (
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                        {question.topic}
-                      </span>
-                    )}
-                  </div>
                 </div>
 
                 <h2 data-testid="problem-title" className="text-base md:text-lg font-bold text-white tracking-tight">
@@ -737,7 +707,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
 
               {/* Scrollable Problem Content */}
               <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 text-slate-300 text-xs leading-relaxed">
-                {/* Problem Description (Safe text rendering, no arbitrary HTML) */}
+                {/* 1. Problem Description (Safe text rendering, no arbitrary HTML) */}
                 <div data-testid="problem-description" className="space-y-3 text-slate-200">
                   {(question.description || '').split('\n\n').map((paragraph, idx) => (
                     <p key={idx} className="whitespace-pre-line leading-relaxed">
@@ -746,69 +716,35 @@ export const CandidateTechnicalCoding: React.FC = () => {
                   ))}
                 </div>
 
-                {/* Input/Output Examples */}
-                {Array.isArray(question.examples) && question.examples.length > 0 && (
-                  <div data-testid="problem-examples" className="space-y-3">
-                    <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">Examples</h3>
-                    <div className="space-y-3">
-                      {question.examples.map((ex, idx) => (
-                        <div
-                          key={idx}
-                          className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 space-y-2 text-xs"
-                        >
-                          <div className="font-semibold text-slate-400 text-[11px]">Example {idx + 1}:</div>
-                          <div>
-                            <span className="text-slate-400 block text-[11px] mb-1">Input:</span>
-                            <pre className="bg-slate-900 p-2 rounded border border-slate-800 font-mono text-[11px] text-indigo-300 overflow-x-auto whitespace-pre-wrap">
-                              {ex.input}
-                            </pre>
-                          </div>
-                          <div>
-                            <span className="text-slate-400 block text-[11px] mb-1">Output:</span>
-                            <pre className="bg-slate-900 p-2 rounded border border-slate-800 font-mono text-[11px] text-emerald-300 overflow-x-auto whitespace-pre-wrap">
-                              {ex.output}
-                            </pre>
-                          </div>
-                          {ex.explanation && (
-                            <div className="text-slate-400 pt-1 border-t border-slate-800/80">
-                              <span className="font-semibold text-slate-300">Explanation: </span>
-                              <span>{ex.explanation}</span>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Constraints */}
-                {Array.isArray(question.constraints) && question.constraints.length > 0 && (
-                  <div data-testid="problem-constraints" className="space-y-2">
-                    <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">Constraints</h3>
-                    <ul className="list-disc pl-5 space-y-1 text-slate-400 font-mono text-[11px]">
-                      {question.constraints.map((c, idx) => (
-                        <li key={idx} className="text-slate-300">
-                          <code className="bg-slate-950 px-1 py-0.5 rounded text-indigo-300">{c}</code>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {/* Expected Formats (if available) */}
-                {(question.expected_input_format || question.expected_output_format) && (
-                  <div className="space-y-2 pt-2 border-t border-slate-800">
-                    <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">Expected Format</h3>
-                    {question.expected_input_format && (
-                      <div className="text-[11px]">
-                        <span className="text-slate-400 font-medium">Input Format: </span>
-                        <span className="text-slate-300">{question.expected_input_format}</span>
+                {/* 2. Input and Expected Output Presentation */}
+                {(((question.input !== undefined && question.input !== null) || question.expected_input_format) ||
+                  ((question.expected_output !== undefined && question.expected_output !== null) || question.expected_output_format)) && (
+                  <div data-testid="problem-io-format" className="space-y-4 pt-2 border-t border-slate-800/80">
+                    {/* Input */}
+                    {((question.input !== undefined && question.input !== null) || question.expected_input_format) && (
+                      <div data-testid="problem-input" className="space-y-1.5">
+                        <span className="text-slate-300 font-bold uppercase tracking-wider text-[11px] block">
+                          Input:
+                        </span>
+                        <pre className="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-indigo-300 overflow-x-auto whitespace-pre-wrap">
+                          {typeof (question.input ?? question.expected_input_format) === 'string'
+                            ? (question.input ?? question.expected_input_format)
+                            : JSON.stringify(question.input, null, 2)}
+                        </pre>
                       </div>
                     )}
-                    {question.expected_output_format && (
-                      <div className="text-[11px]">
-                        <span className="text-slate-400 font-medium">Output Format: </span>
-                        <span className="text-slate-300">{question.expected_output_format}</span>
+
+                    {/* Expected Output */}
+                    {((question.expected_output !== undefined && question.expected_output !== null) || question.expected_output_format) && (
+                      <div data-testid="problem-expected-output" className="space-y-1.5">
+                        <span className="text-slate-300 font-bold uppercase tracking-wider text-[11px] block">
+                          Expected Output:
+                        </span>
+                        <pre className="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-emerald-300 overflow-x-auto whitespace-pre-wrap">
+                          {typeof (question.expected_output ?? question.expected_output_format) === 'string'
+                            ? (question.expected_output ?? question.expected_output_format)
+                            : JSON.stringify(question.expected_output, null, 2)}
+                        </pre>
                       </div>
                     )}
                   </div>

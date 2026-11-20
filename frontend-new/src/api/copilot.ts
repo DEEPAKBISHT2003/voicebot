@@ -128,7 +128,9 @@ export interface CandidateQuestion {
   question_number: number;
   title: string;
   description: string;
-  difficulty: 'easy' | 'medium' | 'hard' | string;
+  input?: any;
+  expected_output?: any;
+  difficulty?: 'easy' | 'medium' | 'hard' | string;
   topic?: string | null;
   examples?: CandidateQuestionExample[];
   constraints?: string[];
