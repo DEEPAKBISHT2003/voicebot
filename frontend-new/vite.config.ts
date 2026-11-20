@@ -54,6 +54,7 @@ export default defineConfig(({ mode }) => {
           target: copilotUrl,
           changeOrigin: true,
           secure: false,
+          ws: true,
         },
         '/ws/copilot': {
           target: copilotUrl.replace('http', 'ws'),

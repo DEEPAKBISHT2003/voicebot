@@ -18,11 +18,13 @@ import {
   VolumeX,
   Pin,
   Download,
-  Loader2
+  Loader2,
+  Code
 } from 'lucide-react';
 import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } from '../hooks/useCopilotAudio';
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
-import { stopCopilot, serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf } from '../../api/copilot';
+import { TechnicalCodingInterviewerPanel } from '../components/TechnicalCodingInterviewerPanel';
+import { stopCopilot, serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf, getCandidateLinkStatus } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
 import { useAuth } from '../../context/AuthContext';
 
@@ -101,6 +103,8 @@ export const CopilotSession: React.FC = () => {
   }, [isMuted, volume]);
 
   const [isCompletedSession, setIsCompletedSession] = useState<boolean>(false);
+  const [technicalCodingEnabled, setTechnicalCodingEnabled] = useState<boolean>(false);
+  const [isTechnicalCodingExpanded, setIsTechnicalCodingExpanded] = useState<boolean>(true);
 
   // Initial session inspection: detect completed status from PostgreSQL before connecting WebSocket
   useEffect(() => {
@@ -115,6 +119,16 @@ export const CopilotSession: React.FC = () => {
         updateState(res);
         if (res.final_report && res.final_report.is_finalized === true) {
           setFinalReport(res.final_report);
+        }
+        if (res.technical_coding_enabled !== undefined) {
+          setTechnicalCodingEnabled(Boolean(res.technical_coding_enabled));
+        } else {
+          try {
+            const linkStatus = await getCandidateLinkStatus(id);
+            if (linkStatus && linkStatus.status !== 'NOT_CONFIGURED') {
+              setTechnicalCodingEnabled(true);
+            }
+          } catch {}
         }
         const active = (res as any).is_active;
         const serviceOff = Boolean(
@@ -308,6 +322,9 @@ export const CopilotSession: React.FC = () => {
         const res = await getCopilotStatus(id);
         if (res) {
           updateState(res);
+          if (res.technical_coding_enabled !== undefined) {
+            setTechnicalCodingEnabled(Boolean(res.technical_coding_enabled));
+          }
           if (res.final_report && res.final_report.is_finalized === true) {
             setFinalReport(res.final_report);
           }
@@ -1016,6 +1033,33 @@ export const CopilotSession: React.FC = () => {
 
           {/* Collapsible Accordion Sections */}
           <div className="space-y-4">
+
+            {/* Accordion 0: TECHNICAL CODING ROUND (Phase 5) */}
+            {technicalCodingEnabled && id && (
+              <div className="bg-secondary rounded-xl border border-indigo-200 shadow-sm overflow-hidden" data-testid="technical-coding-accordion">
+                <button
+                  onClick={() => setIsTechnicalCodingExpanded(!isTechnicalCodingExpanded)}
+                  className="w-full flex items-center justify-between p-4 bg-indigo-50/50 hover:bg-indigo-50 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Code className="h-4 w-4 text-indigo-600" />
+                    <span className="font-bold text-primary text-sm tracking-wide">
+                      TECHNICAL CODING ROUND
+                    </span>
+                    <span className="text-[10px] font-extrabold uppercase bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full border border-indigo-200">
+                      AI Questions & Candidate Controls
+                    </span>
+                  </div>
+                  {isTechnicalCodingExpanded ? <ChevronUp className="h-4 w-4 text-primary" /> : <ChevronDown className="h-4 w-4 text-primary" />}
+                </button>
+
+                {isTechnicalCodingExpanded && (
+                  <div className="p-4 border-t border-indigo-100 bg-white">
+                    <TechnicalCodingInterviewerPanel sessionId={id} />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Accordion 1: LIVE TRANSCRIPT */}
             <div className="bg-secondary rounded-xl border border-border-gray shadow-sm overflow-hidden">

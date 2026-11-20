@@ -318,7 +318,11 @@ class FinalEvaluationComparator:
         self.api_key = api_key or Settings.DEEPSEEK_API_KEY
         self.model = model or Settings.DEEPSEEK_MODEL
         self.base_url = base_url or Settings.DEEPSEEK_BASE_URL
-        self.client = client or AsyncOpenAI(api_key=self.api_key, base_url=self.base_url)
+        self.client = client or AsyncOpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=Settings.FINAL_EVAL_OPTIMIZED_TIMEOUT
+        )
 
     def build_prompts(self, dossier_text: str) -> tuple[str, str]:
         """Builds concise, schema-enforced prompts for the structured dossier."""
@@ -520,7 +524,7 @@ Output a single JSON object with EXACTLY this top-level schema:
         jd: str = "",
         resume: str = "",
         custom_prompt: str = "",
-        timeout: float = 25.0,
+        timeout: Optional[float] = None,
         session_id: Optional[Union[str, uuid.UUID]] = None,
         stage: str = "final_evaluation"
     ) -> Optional[Dict[str, Any]]:
@@ -528,6 +532,7 @@ Output a single JSON object with EXACTLY this top-level schema:
         Executes the optimized final evaluation using the Structured Evidence Dossier.
         Returns a dict containing the validated report and performance telemetry metadata.
         """
+        actual_timeout = float(timeout) if timeout is not None else Settings.FINAL_EVAL_OPTIMIZED_TIMEOUT
         dossier = build_structured_dossier(
             compact_profile=compact_profile,
             confirmed_qa_pairs=confirmed_qa_pairs,
@@ -550,9 +555,10 @@ Output a single JSON object with EXACTLY this top-level schema:
                         {"role": "user", "content": user_prompt}
                     ],
                     model=self.model,
-                    response_format={"type": "json_object"}
+                    response_format={"type": "json_object"},
+                    timeout=actual_timeout
                 ),
-                timeout=timeout
+                timeout=actual_timeout
             )
             duration_ms = int((time.monotonic() - t0) * 1000)
 
@@ -588,6 +594,9 @@ Output a single JSON object with EXACTLY this top-level schema:
                 }
             }
 
+        except asyncio.TimeoutError:
+            logger.error(f"[Phase5A Shadow] LLM call timed out after {actual_timeout} seconds.")
+            return None
         except Exception as e:
             logger.error(f"[Phase5A Shadow] Error executing optimized final evaluation: {e}")
             return None

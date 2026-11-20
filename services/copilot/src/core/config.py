@@ -59,6 +59,28 @@ class Settings:
     ENABLE_FINAL_EVAL_SHADOW: bool = os.getenv("ENABLE_FINAL_EVAL_SHADOW", "true").lower() in ("true", "1", "yes")
     ENABLE_OPTIMIZED_FINAL_EVAL: bool = os.getenv("ENABLE_OPTIMIZED_FINAL_EVAL", "true").lower() in ("true", "1", "yes")
     ENABLE_LEGACY_FINAL_EVAL_FALLBACK: bool = os.getenv("ENABLE_LEGACY_FINAL_EVAL_FALLBACK", "true").lower() in ("true", "1", "yes")
+    FINAL_EVAL_OPTIMIZED_TIMEOUT: float = float(os.getenv("FINAL_EVAL_OPTIMIZED_TIMEOUT", "90.0"))
+    FINAL_EVAL_LEGACY_TIMEOUT: float = float(os.getenv("FINAL_EVAL_LEGACY_TIMEOUT", "120.0"))
+
+    # Technical Coding Round Isolated Code Execution (Piston)
+    PISTON_BASE_URL: str = os.getenv("PISTON_BASE_URL", "http://127.0.0.1:2000/api/v2")
+    PISTON_REQUEST_TIMEOUT: float = float(os.getenv("PISTON_REQUEST_TIMEOUT", "15.0"))
+    PISTON_EXECUTION_ENABLED: bool = os.getenv("PISTON_EXECUTION_ENABLED", "true").lower() in ("true", "1", "yes")
+    PISTON_PYTHON_VERSION: str = os.getenv("PISTON_PYTHON_VERSION", "*")
+    PISTON_JAVASCRIPT_VERSION: str = os.getenv("PISTON_JAVASCRIPT_VERSION", "*")
+    PISTON_RUN_TIMEOUT: int = int(os.getenv("PISTON_RUN_TIMEOUT", "5000"))
+    PISTON_RUN_CPU_TIME: int = int(os.getenv("PISTON_RUN_CPU_TIME", "2000"))
+    PISTON_COMPILE_TIMEOUT: int = int(os.getenv("PISTON_COMPILE_TIMEOUT", "10000"))
+    PISTON_COMPILE_CPU_TIME: int = int(os.getenv("PISTON_COMPILE_CPU_TIME", "10000"))
+    PISTON_RUN_MEMORY_LIMIT: int = int(os.getenv("PISTON_RUN_MEMORY_LIMIT", "134217728"))
+    PISTON_COMPILE_MEMORY_LIMIT: int = int(os.getenv("PISTON_COMPILE_MEMORY_LIMIT", "268435456"))
+
+    # Technical Coding Round Qualitative AI Evaluation & Stale Sweeper
+    TECHNICAL_EVALUATION_TIMEOUT_SECONDS: float = float(os.getenv("TECHNICAL_EVALUATION_TIMEOUT_SECONDS", "30.0"))
+    STALE_EVALUATION_TIMEOUT_SECONDS: float = float(os.getenv("STALE_EVALUATION_TIMEOUT_SECONDS", "90.0"))
+    MAX_EVALUATION_RETRIES: int = int(os.getenv("MAX_EVALUATION_RETRIES", "3"))
+    EVALUATION_RETRY_BACKOFF_SECONDS: float = float(os.getenv("EVALUATION_RETRY_BACKOFF_SECONDS", "30.0"))
+    EVALUATION_SWEEPER_INTERVAL_SECONDS: float = float(os.getenv("EVALUATION_SWEEPER_INTERVAL_SECONDS", "60.0"))
 
     @classmethod
     def validate(cls) -> None:

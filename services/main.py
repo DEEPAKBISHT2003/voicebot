@@ -209,6 +209,7 @@ register_tortoise(
             "services.interview.src.models.interview",
             "services.copilot.src.models.copilot",
             "services.auth.src.models.user",
+            "services.copilot.src.technical_coding.models",
         ]
     },
     generate_schemas=False,
@@ -264,6 +265,9 @@ async def startup_auth_and_schema():
                 if "candidate_name" not in cols:
                     await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN candidate_name VARCHAR(255);")
                     logger.info("[DB] Added candidate_name column to copilot_sessions (SQLite)")
+                if "technical_coding_enabled" not in cols:
+                    await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN technical_coding_enabled INT DEFAULT 0;")
+                    logger.info("[DB] Added technical_coding_enabled column to copilot_sessions (SQLite)")
 
             _, int_rows = await conn.execute_query("PRAGMA table_info(interview_sessions);")
             if int_rows:
@@ -348,6 +352,58 @@ async def startup_auth_and_schema():
                     UNIQUE (provider, tenant_id, provider_user_id)
                 );
             """)
+
+            # Ensure technical_coding_submissions columns in SQLite
+            _, sub_rows = await conn.execute_query("PRAGMA table_info(technical_coding_submissions);")
+            if sub_rows:
+                sub_cols = [r["name"] for r in sub_rows]
+                for col, typ in [
+                    ("idempotency_key", "VARCHAR(128)"),
+                    ("payload_hash", "VARCHAR(64)"),
+                    ("question_snapshot", "JSON"),
+                    ("execution_contract", "VARCHAR(64) DEFAULT 'function'"),
+                    ("test_cases_snapshot", "JSON"),
+                    ("execution_status", "VARCHAR(32)"),
+                    ("grading_status", "VARCHAR(32)"),
+                    ("deterministic_score", "INT"),
+                    ("tests_total", "INT DEFAULT 0"),
+                    ("tests_passed", "INT DEFAULT 0"),
+                    ("visible_tests_passed", "INT DEFAULT 0"),
+                    ("visible_tests_total", "INT DEFAULT 0"),
+                    ("hidden_tests_passed", "INT DEFAULT 0"),
+                    ("hidden_tests_total", "INT DEFAULT 0"),
+                    ("candidate_test_results", "JSON"),
+                    ("full_test_results", "JSON"),
+                    ("total_execution_time_ms", "INT"),
+                    ("peak_memory_used_kb", "INT"),
+                    ("error_details", "TEXT"),
+                    ("graded_at", "TIMESTAMP"),
+                ]:
+                    if col not in sub_cols:
+                        await conn.execute_query(f"ALTER TABLE technical_coding_submissions ADD COLUMN {col} {typ};")
+
+            # Ensure technical_coding_evaluations columns in SQLite
+            _, eval_rows = await conn.execute_query("PRAGMA table_info(technical_coding_evaluations);")
+            if eval_rows:
+                eval_cols = [r["name"] for r in eval_rows]
+                for col, typ in [
+                    ("status", "VARCHAR(32) DEFAULT 'PENDING'"),
+                    ("code_quality_score", "INT"),
+                    ("algorithmic_efficiency_score", "INT"),
+                    ("edge_case_awareness_score", "INT"),
+                    ("problem_solving_score", "INT"),
+                    ("overall_qualitative_score", "INT"),
+                    ("feedback", "TEXT"),
+                    ("strengths", "JSON"),
+                    ("improvement_areas", "JSON"),
+                    ("complexity_analysis", "JSON"),
+                    ("token_usage", "JSON"),
+                    ("duration_ms", "INT"),
+                    ("error_message", "TEXT"),
+                    ("evaluated_at", "TIMESTAMP"),
+                ]:
+                    if col not in eval_cols:
+                        await conn.execute_query(f"ALTER TABLE technical_coding_evaluations ADD COLUMN {col} {typ};")
         else:
             try:
                 _, table_rows = await conn.execute_query(
@@ -367,6 +423,7 @@ async def startup_auth_and_schema():
                 await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS organizer_email VARCHAR(255);")
                 await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS interviewer VARCHAR(255);")
                 await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS candidate_name VARCHAR(255);")
+                await conn.execute_query("ALTER TABLE copilot_sessions ADD COLUMN IF NOT EXISTS technical_coding_enabled BOOLEAN DEFAULT FALSE;")
 
             if "interview_sessions" in existing_tables:
                 await conn.execute_query("ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS user_id UUID;")
@@ -406,6 +463,27 @@ async def startup_auth_and_schema():
 
     # 3. Seed initial administrator if none exists
     await seed_admin_user()
+
+    # 4. Technical Coding startup recovery and sweeper initialization
+    try:
+        from services.copilot.src.technical_coding.submission_service import TechnicalSubmissionService
+        from services.copilot.src.technical_coding.evaluation_service import TechnicalEvaluationService
+        await TechnicalSubmissionService.recover_stale_submissions()
+        await TechnicalEvaluationService.recover_and_process_evaluations()
+        TechnicalEvaluationService.start_sweeper()
+        logger.info("[TechnicalCoding] Stale submissions and pending evaluations recovered; sweeper started.")
+    except Exception as rec_err:
+        logger.warning(f"[TechnicalCoding] Startup recovery notice: {rec_err}")
+
+
+@app.on_event("shutdown")
+async def shutdown_background_tasks():
+    try:
+        from services.copilot.src.technical_coding.evaluation_service import TechnicalEvaluationService
+        await TechnicalEvaluationService.stop_sweeper()
+        logger.info("[TechnicalCoding] Background evaluation sweeper stopped cleanly.")
+    except Exception as e:
+        logger.warning(f"[Shutdown] Notice during shutdown cleanup: {e}")
 
 
 

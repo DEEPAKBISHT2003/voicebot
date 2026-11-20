@@ -13,6 +13,7 @@ import { InterviewSession } from './pages/InterviewSession';
 import { CopilotSession } from './copilot/pages/CopilotSession';
 import { UsageDashboard } from './pages/UsageDashboard';
 import { UserActivityDashboard } from './pages/UserActivityDashboard';
+import { CandidateTechnicalCoding } from './pages/CandidateTechnicalCoding';
 import { MsalProvider } from '@azure/msal-react';
 import { msalInstance } from './config/msal';
 
@@ -33,8 +34,9 @@ function App() {
         <AuthProvider>
           <BrowserRouter>
             <Routes>
-              {/* Public Login Route */}
+              {/* Public Routes */}
               <Route path="/login" element={<Login />} />
+              <Route path="/candidate/technical-coding" element={<CandidateTechnicalCoding />} />
 
             {/* Protected Routes (USER and ADMIN) */}
             <Route element={<ProtectedRoute />}>

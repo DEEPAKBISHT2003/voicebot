@@ -1,6 +1,16 @@
+import axios from 'axios';
 import copilotApi from './copilot-axios';
 import type { TranscriptEntry } from '../types';
 import type { CopilotFinalReport } from '../types/copilot-report';
+
+export interface TechnicalCodingConfig {
+  enabled: boolean;
+  languages?: string[];
+  difficulty?: 'easy' | 'medium' | 'hard' | string;
+  number_of_questions?: number;
+  topics?: string[];
+  duration_minutes?: number | null;
+}
 
 export interface StartCopilotRequest {
   jd: string;
@@ -9,11 +19,14 @@ export interface StartCopilotRequest {
   session_id?: string;
   interviewer?: string;
   candidate_name?: string;
+  technical_coding_enabled?: boolean;
+  technical_coding?: TechnicalCodingConfig;
 }
 
 export interface StartCopilotResponse {
   session_id: string;
   status: string;
+  technical_coding_enabled?: boolean;
 }
 
 export interface InterviewReadiness {
@@ -59,7 +72,413 @@ export interface CopilotStatusResponse {
   caption_count?: number;
   unique_speakers_detected?: number;
   first_caption_timestamp?: number | null;
+  technical_coding_enabled?: boolean;
 }
+
+export interface TechnicalCodingSessionData {
+  id: string;
+  copilot_session_id: string;
+  status: string;
+  configuration: TechnicalCodingConfig;
+  created_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface TechnicalCodingResponse {
+  session_id: string;
+  technical_coding_enabled: boolean;
+  status: string;
+  session?: TechnicalCodingSessionData | null;
+}
+
+export const getTechnicalCodingSession = async (sessionId: string): Promise<TechnicalCodingResponse> => {
+  const res = await copilotApi.get<TechnicalCodingResponse>(`/copilot/${sessionId}/technical-coding`);
+  return res.data;
+};
+
+export interface CandidateLinkResponse {
+  session_id: string;
+  candidate_url: string;
+  candidate_token: string;
+  expires_at: string;
+  status: string;
+  message: string;
+}
+
+export interface CandidateLinkStatusResponse {
+  session_id: string;
+  has_link: boolean;
+  status: 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'NOT_GENERATED' | string;
+  expires_at?: string | null;
+  created_at?: string | null;
+  revoked_at?: string | null;
+  is_expired: boolean;
+  is_revoked: boolean;
+}
+
+export interface CandidateQuestionExample {
+  input: string;
+  output: string;
+  explanation?: string | null;
+}
+
+export interface CandidateQuestion {
+  id: string;
+  question_number: number;
+  title: string;
+  description: string;
+  difficulty: 'easy' | 'medium' | 'hard' | string;
+  topic?: string | null;
+  examples?: CandidateQuestionExample[];
+  constraints?: string[];
+  expected_input_format?: string | null;
+  expected_output_format?: string | null;
+  starter_code?: Record<string, string>;
+  published_at?: string | null;
+}
+
+export interface CandidateValidationResponse {
+  valid: boolean;
+  status: string;
+  session_id?: string;
+  candidate_name?: string;
+  languages?: string[];
+  duration_minutes?: number;
+  started_at?: string | null;
+  expires_at?: string | null;
+  question?: CandidateQuestion | null;
+  detail?: string | null;
+}
+
+export const generateCandidateLink = async (
+  sessionId: string,
+  durationMinutes: number = 120
+): Promise<CandidateLinkResponse> => {
+  const res = await copilotApi.post<CandidateLinkResponse>(
+    `/copilot/${sessionId}/technical-coding/access-link`,
+    { duration_minutes: durationMinutes }
+  );
+  return res.data;
+};
+
+export const getCandidateLinkStatus = async (
+  sessionId: string
+): Promise<CandidateLinkStatusResponse> => {
+  const res = await copilotApi.get<CandidateLinkStatusResponse>(
+    `/copilot/${sessionId}/technical-coding/access-link`
+  );
+  return res.data;
+};
+
+export const revokeCandidateLink = async (
+  sessionId: string
+): Promise<{ session_id: string; status: string; message: string }> => {
+  const res = await copilotApi.delete<{ session_id: string; status: string; message: string }>(
+    `/copilot/${sessionId}/technical-coding/access-link`
+  );
+  return res.data;
+};
+
+export const validateCandidateToken = async (
+  token: string
+): Promise<CandidateValidationResponse> => {
+  const res = await axios.post<CandidateValidationResponse>(
+    '/api/copilot/technical-coding/candidate/validate',
+    { token },
+    {
+      headers: {
+        'Content-Type': 'application/json',
+      },
+    }
+  );
+  return res.data;
+};
+
+export const bootstrapCandidateWorkspace = async (
+  token: string
+): Promise<CandidateValidationResponse> => {
+  const res = await axios.post<CandidateValidationResponse>(
+    '/api/copilot/technical-coding/candidate/bootstrap',
+    { token },
+    {
+      headers: {
+        'Content-Type': 'application/json',
+      },
+    }
+  );
+  return res.data;
+};
+
+export interface CandidateCodeExecutionRequest {
+  token: string;
+  language: string;
+  source_code: string;
+  stdin?: string;
+}
+
+export interface CodeExecutionResult {
+  status:
+  | 'ACCEPTED'
+  | 'COMPILATION_ERROR'
+  | 'RUNTIME_ERROR'
+  | 'TIME_LIMIT_EXCEEDED'
+  | 'MEMORY_LIMIT_EXCEEDED'
+  | 'INTERNAL_ERROR'
+  | 'SERVICE_UNAVAILABLE'
+  | string;
+  stdout?: string | null;
+  stderr?: string | null;
+  compile_output?: string | null;
+  execution_time?: number | null;
+  memory_used?: number | null;
+  exit_code?: number | null;
+  message?: string | null;
+}
+
+export const executeCandidateCode = async (
+  req: CandidateCodeExecutionRequest
+): Promise<CodeExecutionResult> => {
+  const res = await axios.post<CodeExecutionResult>(
+    '/api/copilot/technical-coding/candidate/run',
+    req,
+    {
+      headers: {
+        'Content-Type': 'application/json',
+      },
+    }
+  );
+  return res.data;
+};
+
+// =============================================================================
+// Phase 5: AI Coding Question Generation and Interviewer Controls
+// =============================================================================
+
+export interface QuestionTestCaseItem {
+  input: string;
+  expected_output: string;
+  is_hidden?: boolean;
+  explanation?: string;
+}
+
+export interface QuestionExampleItem {
+  input: string;
+  output: string;
+  explanation?: string;
+}
+
+export interface InterviewerQuestion {
+  id: string;
+  session_id: string;
+  question_number: number;
+  title: string;
+  description: string;
+  difficulty: 'easy' | 'medium' | 'hard' | string;
+  topic?: string | null;
+  status: 'DRAFT' | 'GENERATED' | 'APPROVED' | 'PUBLISHED' | 'COMPLETED' | 'ARCHIVED' | string;
+  supported_languages: string[];
+  input_format?: string | null;
+  output_format?: string | null;
+  constraints: string[];
+  examples: QuestionExampleItem[];
+  starter_code: Record<string, string>;
+  visible_test_cases: QuestionTestCaseItem[];
+  hidden_test_cases: QuestionTestCaseItem[];
+  solution_approach?: string | null;
+  expected_time_complexity?: string | null;
+  expected_space_complexity?: string | null;
+  evaluation_guidance?: string | null;
+  created_at?: string | null;
+  published_at?: string | null;
+}
+
+export interface QuestionGenerationPayload {
+  topics?: string[];
+  difficulty?: 'easy' | 'medium' | 'hard' | string;
+  number_of_questions?: number;
+  custom_instructions?: string;
+}
+
+export interface QuestionUpdatePayload {
+  title?: string;
+  description?: string;
+  difficulty?: string;
+  topic?: string;
+  input_format?: string;
+  output_format?: string;
+  constraints?: string[];
+  examples?: QuestionExampleItem[];
+  starter_code?: Record<string, string>;
+  visible_test_cases?: QuestionTestCaseItem[];
+  hidden_test_cases?: QuestionTestCaseItem[];
+  solution_approach?: string;
+  expected_time_complexity?: string;
+  expected_space_complexity?: string;
+  evaluation_guidance?: string;
+}
+
+export interface QuestionOrderItem {
+  question_id: string;
+  question_number: number;
+}
+
+export interface QuestionRecommendation {
+  recommended_question_id: string | null;
+  recommended_question_number: number | null;
+  title: string | null;
+  difficulty: string | null;
+  topic: string | null;
+  reason: string;
+}
+
+export interface RoundControlResponse {
+  session_id: string;
+  status: string;
+  action: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  message?: string;
+}
+
+export const generateTechnicalQuestions = async (
+  sessionId: string,
+  payload?: QuestionGenerationPayload
+): Promise<InterviewerQuestion[]> => {
+  const res = await copilotApi.post<InterviewerQuestion[]>(
+    `/copilot/${sessionId}/technical-coding/questions/generate`,
+    payload || {}
+  );
+  return res.data;
+};
+
+export const getTechnicalQuestions = async (
+  sessionId: string
+): Promise<InterviewerQuestion[]> => {
+  const res = await copilotApi.get<InterviewerQuestion[]>(
+    `/copilot/${sessionId}/technical-coding/questions`
+  );
+  return res.data;
+};
+
+export const getTechnicalQuestionDetail = async (
+  sessionId: string,
+  questionId: string
+): Promise<InterviewerQuestion> => {
+  const res = await copilotApi.get<InterviewerQuestion>(
+    `/copilot/${sessionId}/technical-coding/questions/${questionId}`
+  );
+  return res.data;
+};
+
+export const updateTechnicalQuestion = async (
+  sessionId: string,
+  questionId: string,
+  payload: QuestionUpdatePayload
+): Promise<InterviewerQuestion> => {
+  const res = await copilotApi.put<InterviewerQuestion>(
+    `/copilot/${sessionId}/technical-coding/questions/${questionId}`,
+    payload
+  );
+  return res.data;
+};
+
+export const approveTechnicalQuestion = async (
+  sessionId: string,
+  questionId: string
+): Promise<InterviewerQuestion> => {
+  const res = await copilotApi.post<InterviewerQuestion>(
+    `/copilot/${sessionId}/technical-coding/questions/${questionId}/approve`
+  );
+  return res.data;
+};
+
+export const publishTechnicalQuestion = async (
+  sessionId: string,
+  questionId: string
+): Promise<InterviewerQuestion> => {
+  const res = await copilotApi.post<InterviewerQuestion>(
+    `/copilot/${sessionId}/technical-coding/questions/${questionId}/publish`
+  );
+  return res.data;
+};
+
+export const unpublishTechnicalQuestion = async (
+  sessionId: string,
+  questionId: string
+): Promise<InterviewerQuestion> => {
+  const res = await copilotApi.post<InterviewerQuestion>(
+    `/copilot/${sessionId}/technical-coding/questions/${questionId}/unpublish`
+  );
+  return res.data;
+};
+
+export const reorderTechnicalQuestions = async (
+  sessionId: string,
+  orders: QuestionOrderItem[]
+): Promise<InterviewerQuestion[]> => {
+  const res = await copilotApi.post<InterviewerQuestion[]>(
+    `/copilot/${sessionId}/technical-coding/questions/reorder`,
+    { orders }
+  );
+  return res.data;
+};
+
+export const deleteTechnicalQuestion = async (
+  sessionId: string,
+  questionId: string
+): Promise<{ status: string; deleted: boolean; question_id: string }> => {
+  const res = await copilotApi.delete<{ status: string; deleted: boolean; question_id: string }>(
+    `/copilot/${sessionId}/technical-coding/questions/${questionId}`
+  );
+  return res.data;
+};
+
+export const recommendNextTechnicalQuestion = async (
+  sessionId: string
+): Promise<QuestionRecommendation> => {
+  const res = await copilotApi.get<QuestionRecommendation>(
+    `/copilot/${sessionId}/technical-coding/questions/recommend`
+  );
+  return res.data;
+};
+
+export const controlTechnicalCodingRound = async (
+  sessionId: string,
+  action: 'PAUSE' | 'RESUME' | 'END'
+): Promise<RoundControlResponse> => {
+  const res = await copilotApi.post<RoundControlResponse>(
+    `/copilot/${sessionId}/technical-coding/control`,
+    { action }
+  );
+  return res.data;
+};
+
+export const getCandidatePublishedQuestion = async (
+  token: string
+): Promise<CandidateQuestion | null> => {
+  const res = await axios.get<CandidateQuestion | null>(
+    `/api/copilot/technical-coding/candidate/question?token=${encodeURIComponent(token)}`
+  );
+  return res.data;
+};
+
+export const getCandidateTechnicalCodingWebSocketUrl = (_token?: string): string => {
+  const base = import.meta.env.VITE_COPILOT_URL || '';
+  if (base) {
+    try {
+      const parsedUrl = new URL(base);
+      const wsProtocol = parsedUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProtocol}//${parsedUrl.host}/api/copilot/technical-coding/candidate/ws`;
+    } catch (e) {
+      console.warn('[CandidateWS] Failed to parse VITE_COPILOT_URL', e);
+    }
+  }
+
+  const host = window.location.host;
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${host}/api/copilot/technical-coding/candidate/ws`;
+};
 
 export const startCopilot = async (data: StartCopilotRequest): Promise<StartCopilotResponse> => {
   const res = await copilotApi.post<StartCopilotResponse>('/copilot/start', data);

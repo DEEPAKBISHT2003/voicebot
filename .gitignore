@@ -12,6 +12,9 @@ frontend-new/.env.*
 *.pem
 *.key
 *.cert
+*.crt
+*.pfx
+*.p12
 
 # ─── Python Virtual Environments ───────────────────────────
 .venv/
@@ -39,6 +42,7 @@ frontend-new/node_modules/
 frontend-new/dist/
 frontend-new/build/
 .eslintcache
+*.tsbuildinfo
 yarn-error.log
 pnpm-debug.log
 npm-debug.log*
@@ -99,19 +103,23 @@ test-results/
 .cache/
 teams_bot_profile/
 
-# ─── AI-DLC & Workspace Agent Runtime ──────────────────────
+# ─── AI Agents & Workspace Runtime ─────────────────────────
+.agents/
+.dev-agent/
 .kiro/
 aidlc/
 AGENTS.md
 
-# ─── Coverage Reports ────────────────────────────────────
+# ─── Coverage Reports ──────────────────────────────────────
 htmlcov/
 coverage.xml
+coverage/
+frontend-new/coverage/
 .coverage
 .coverage.*
 *.cover
 
-# ─── Archive & Temporary Docs ─────────────────────────────
+# ─── Archive & Temporary Docs ──────────────────────────────
 docs/archive/
 docss/
 docs
@@ -132,7 +140,7 @@ migration-plan-phase4.md
 migration-plan-phase5.md
 packages/
 
-# ─── Scratch & Diagnostic Test Scripts ─────────────────
+# ─── Scratch & Diagnostic Test Scripts ─────────────────────
 scratch_*.py
 scratch/
 scripts/capture_*
@@ -148,7 +156,7 @@ scripts/run_full_diag.sh
 scripts/start_session.json
 scripts/test_*
 
-# ─── Diagnostic & Phase 2 / Phase 3 Test Suites ────────
+# ─── Diagnostic & Phase 2 / Phase 3 Test Suites ────────────
 tests/test_phase2*.py
 tests/unit/test_phase2*.py
 tests/test_phase3*.py
@@ -158,3 +166,5 @@ tests/unit/test_phase_b_llm_instrumentation.py
 tests/unit/test_phase_c_duration_tracking.py
 tests/unit/test_phase_d_usage_dashboard.py
 tests/unit/test_multi_interviewer_role_support.py
+.dev-agent/
+ docs/

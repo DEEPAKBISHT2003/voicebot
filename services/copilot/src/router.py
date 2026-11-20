@@ -1,8 +1,9 @@
 import os
 import asyncio
+import json
 import datetime
 import inspect
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request, Response, WebSocket, WebSocketDisconnect, Query, Header
 from pydantic import BaseModel
 from loguru import logger
 from typing import Dict, Any, List, Literal, Optional
@@ -27,6 +28,52 @@ async def _safe_finalize_duration(repo: Any, session_id: str) -> None:
         except Exception as e:
             logger.debug(f"[MeetingDuration] Notice finalizing duration: {e}")
 
+from services.copilot.src.technical_coding.schemas import (
+    TechnicalCodingConfig,
+    CandidateLinkGenerationRequest,
+    CandidateLinkResponse,
+    CandidateLinkStatusResponse,
+    CandidateTokenValidationRequest,
+    CandidateTokenValidationResponse,
+    CandidateQuestionResponse,
+    QuestionGenerationRequest,
+    InterviewerQuestionResponse,
+    QuestionUpdateRequest,
+    QuestionReorderRequest,
+    QuestionRecommendationResponse,
+    CodingRoundControlRequest,
+    CandidateSubmissionRequest,
+    CandidateSubmissionResponse,
+)
+from services.copilot.src.technical_coding.execution_schemas import (
+    CandidateCodeExecutionRequest,
+    CodeExecutionResult,
+)
+from services.copilot.src.technical_coding.session_service import TechnicalSessionService
+from services.copilot.src.technical_coding.question_service import TechnicalQuestionService
+from services.copilot.src.technical_coding.submission_service import TechnicalSubmissionService
+from services.copilot.src.technical_coding.ws_manager import technical_ws_manager
+from services.copilot.src.technical_coding.execution_service import technical_execution_service
+from services.copilot.src.technical_coding.rate_limiter import candidate_rate_limiter, extract_client_ip
+from services.copilot.src.models.copilot import CopilotSessionModel
+from services.copilot.src.technical_coding.models import (
+    TechnicalCodingSessionModel,
+    TechnicalCodingQuestionModel,
+    TechnicalCodingSubmissionModel,
+    TechnicalCodingEvaluationModel,
+)
+from services.copilot.src.technical_coding.constants import (
+    SubmissionStatus,
+    EvaluationStatus,
+)
+from services.copilot.src.technical_coding.evaluation_service import TechnicalEvaluationService
+from services.copilot.src.technical_coding.schemas import (
+    QualitativeEvaluationResponse,
+    EvaluationTriggerRequest,
+    SessionEvaluationSummaryResponse,
+    SubmissionEvaluationSummaryItem,
+)
+
 class StartCopilotRequest(BaseModel):
     jd: str
     resume: str
@@ -34,6 +81,8 @@ class StartCopilotRequest(BaseModel):
     session_id: str = ""  # Optional: use existing interview session_id
     interviewer: Optional[str] = None
     candidate_name: Optional[str] = None
+    technical_coding_enabled: Optional[bool] = None
+    technical_coding: Optional[TechnicalCodingConfig] = None
 
 @router.post("/start")
 async def start_copilot(
@@ -59,6 +108,17 @@ async def start_copilot(
                             detail=f"An active interview session is already in progress ({sid}). Please resume or end the existing session before starting a new one."
                         )
 
+        # Determine technical coding configuration
+        is_tech_enabled = False
+        if req.technical_coding_enabled is not None:
+            is_tech_enabled = bool(req.technical_coding_enabled)
+        elif req.technical_coding is not None:
+            is_tech_enabled = bool(req.technical_coding.enabled)
+
+        tech_config = req.technical_coding
+        if is_tech_enabled and tech_config is None:
+            tech_config = TechnicalCodingConfig(enabled=True)
+
         session_id = await repo.create_session(
             jd=req.jd,
             resume=req.resume,
@@ -68,6 +128,8 @@ async def start_copilot(
             organizer_email=current_user.email if current_user else None,
             interviewer=req.interviewer or None,
             candidate_name=req.candidate_name or None,
+            technical_coding=tech_config,
+            technical_coding_enabled=is_tech_enabled,
         )
         
         # Track session in active memory
@@ -106,10 +168,16 @@ async def start_copilot(
             "unique_speakers_detected": 0,
             "first_caption_timestamp": None,
             "last_caption_time": None,
+            "technical_coding_enabled": is_tech_enabled,
+            "technical_coding": tech_config.model_dump() if tech_config and hasattr(tech_config, "model_dump") else (tech_config.dict() if tech_config else None),
         }
         
-        logger.info(f"Initialized AI Copilot Session: {session_id}")
-        return {"session_id": session_id, "status": "Connecting to audio stream..."}
+        logger.info(f"Initialized AI Copilot Session: {session_id} (technical_coding_enabled={is_tech_enabled})")
+        return {
+            "session_id": session_id,
+            "status": "Connecting to audio stream...",
+            "technical_coding_enabled": is_tech_enabled,
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -920,7 +988,8 @@ async def get_copilot_status(
             "assistance": assistance,
             "confirmed_qa_pairs": getattr(engine, "confirmed_qa_pairs", []) if engine else sess.get("confirmed_qa_pairs", []),
             "final_report": final_rep,
-            "custom_prompt": sess.get("custom_prompt", "")
+            "custom_prompt": sess.get("custom_prompt", ""),
+            "technical_coding_enabled": bool(sess.get("technical_coding_enabled", False)),
         }
     else:
         # Fallback to database load
@@ -980,7 +1049,8 @@ async def get_copilot_status(
                 "assistance": assistance,
                 "confirmed_qa_pairs": db_session.get("confirmed_qa_pairs", []),
                 "final_report": final_report,
-                "custom_prompt": db_session.get("custom_prompt", "")
+                "custom_prompt": db_session.get("custom_prompt", ""),
+                "technical_coding_enabled": bool(db_session.get("technical_coding_enabled", False)),
             }
         except FileNotFoundError:
             # Session not yet initialized in copilot — return a default waiting state
@@ -1008,8 +1078,1124 @@ async def get_copilot_status(
                 "intelligence": {},
                 "assistance": {},
                 "final_report": None,
-                "custom_prompt": ""
+                "custom_prompt": "",
+                "technical_coding_enabled": False,
             }
+
+def _check_copilot_session_ownership(parent: CopilotSessionModel, current_user: Any, action: str = "view") -> None:
+    is_admin = (getattr(current_user, "role", "") == "ADMIN")
+    user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
+    user_email = getattr(current_user, "email", None)
+    if not is_admin:
+        owner_id = str(parent.user_id or "") if parent.user_id else None
+        owner_email = parent.organizer_email
+        if owner_id and owner_id != user_id_str:
+            raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
+        if owner_email and owner_email.strip().lower() != (user_email or "").strip().lower():
+            raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
+
+
+@router.post("/technical-coding/candidate/validate", response_model=CandidateTokenValidationResponse)
+async def validate_candidate_access_token(
+    req: CandidateTokenValidationRequest,
+    request: Request = None,
+    response: Response = None,
+):
+    """
+    Public candidate access token validation endpoint.
+    - Protected against enumeration via sliding-window rate limiting.
+    - Performs constant-time hash comparison without revealing whether token exists.
+    - Sets Cache-Control: no-store, no-cache.
+    - Never issues an interviewer JWT or exposes internal credentials.
+    """
+    client_ip = extract_client_ip(request)
+
+    is_limited, retry_after = candidate_rate_limiter.is_rate_limited(client_ip)
+    if is_limited:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed validation attempts. Please try again after {retry_after} seconds."
+        )
+
+    res = await TechnicalSessionService.validate_candidate_token(req.token)
+
+    if not res.get("valid"):
+        candidate_rate_limiter.record_failure(client_ip)
+        status_val = res.get("status", "INVALID")
+        if status_val == "EXPIRED":
+            raise HTTPException(status_code=400, detail="This candidate access link has expired")
+        elif status_val == "REVOKED":
+            raise HTTPException(status_code=400, detail="This candidate access link has been revoked")
+        elif status_val == "INELIGIBLE":
+            raise HTTPException(status_code=400, detail="This technical coding session is no longer active")
+        elif status_val == "DISABLED":
+            raise HTTPException(status_code=400, detail="Technical coding round is not enabled for this interview session")
+        else:
+            raise HTTPException(status_code=400, detail="Invalid candidate access token")
+
+    candidate_rate_limiter.record_success(client_ip)
+
+    if response:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+
+    return res
+
+
+@router.post("/technical-coding/candidate/bootstrap", response_model=CandidateTokenValidationResponse)
+async def bootstrap_candidate_workspace(
+    req: CandidateTokenValidationRequest,
+    request: Request = None,
+    response: Response = None,
+):
+    """
+    Public candidate workspace bootstrap endpoint.
+    Revalidates the candidate access token server-side with sliding-window rate limiting.
+    Returns strictly sanitized workspace metadata and the active published question (if available).
+    Never exposes draft questions, token hashes, or interviewer secrets.
+    """
+    return await validate_candidate_access_token(req, request=request, response=response)
+
+
+@router.post("/technical-coding/candidate/run", response_model=CodeExecutionResult)
+async def run_candidate_code(
+    req: CandidateCodeExecutionRequest,
+    request: Request = None,
+    response: Response = None,
+):
+    """
+    Public candidate code execution endpoint.
+    - Authenticated exclusively via candidate access token.
+    - Revalidates token, session eligibility, and technical coding status server-side.
+    - Enforces rate limiting and strict single-concurrency execution per session.
+    - Dispatches execution to remote Judge0-compatible isolated sandbox.
+    - Never executes code inside the application process or container.
+    - Never logs source code or exposes sandbox infrastructure secrets.
+    - Sets Cache-Control: no-store, no-cache.
+    """
+    client_ip = extract_client_ip(request)
+    result = await technical_execution_service.execute_code(req, client_ip=client_ip)
+
+    if response:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+
+    return result
+
+
+@router.post("/technical-coding/candidate/submit", response_model=CandidateSubmissionResponse)
+async def submit_candidate_code(
+    req: CandidateSubmissionRequest,
+    request: Request = None,
+    response: Response = None,
+    x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
+):
+    """
+    Public candidate code submission endpoint.
+    - Authenticated exclusively via candidate access token.
+    - Validates token, session eligibility, question ownership, and PUBLISHED lifecycle.
+    - Enforces rate limiting and single-concurrency submission slot per session.
+    - Enforces idempotency via idempotency key and payload hash matching (409 on conflict).
+    - Persists immutable submission snapshot BEFORE grading begins.
+    - Evaluates submission against deterministic grading engine (30% visible / 70% hidden).
+    - Emits conservative WebSocket notification for status updates.
+    - Returns strictly candidate-safe response via explicit allowlist (zero hidden test leakage).
+    - Sets Cache-Control: no-store, no-cache.
+    """
+    client_ip = extract_client_ip(request)
+    header_key = x_idempotency_key if isinstance(x_idempotency_key, str) else None
+    idemp_key = req.idempotency_key or header_key
+
+    result = await TechnicalSubmissionService.submit_candidate_code(
+        token=req.token,
+        language=req.language,
+        source_code=req.source_code,
+        question_id=req.question_id,
+        idempotency_key=idemp_key,
+        execution_contract=req.execution_contract,
+        client_ip=client_ip,
+    )
+
+    if response:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+
+    return result
+
+
+
+@router.get("/{session_id}/technical-coding")
+async def get_technical_coding_session(
+    session_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    Retrieves Technical Coding Session configuration, status, and metadata.
+    Returns 404 if parent Copilot session not found.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    # Verify parent copilot session exists
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    # RBAC & Ownership Enforcement (Consistent with get_copilot_session)
+    _check_copilot_session_ownership(parent, current_user, action="view")
+
+    tech_session = await TechnicalSessionService.get_technical_session(sid_uuid)
+    if not tech_session:
+        return {
+            "session_id": session_id,
+            "technical_coding_enabled": bool(parent.technical_coding_enabled),
+            "status": "NOT_CONFIGURED",
+            "session": None,
+        }
+
+    return {
+        "session_id": session_id,
+        "technical_coding_enabled": True,
+        "status": tech_session.status,
+        "session": {
+            "id": str(tech_session.id),
+            "copilot_session_id": str(tech_session.copilot_session_id),
+            "status": tech_session.status,
+            "configuration": tech_session.configuration,
+            "created_at": tech_session.created_at.isoformat() if tech_session.created_at else None,
+            "started_at": tech_session.started_at.isoformat() if tech_session.started_at else None,
+            "completed_at": tech_session.completed_at.isoformat() if tech_session.completed_at else None,
+        }
+    }
+
+
+@router.post("/{session_id}/technical-coding/access-link", response_model=CandidateLinkResponse)
+async def generate_candidate_access_link(
+    session_id: str,
+    req: Optional[CandidateLinkGenerationRequest] = None,
+    current_user=Depends(get_current_user),
+):
+    """
+    Generates or regenerates a cryptographically secure, temporary candidate access link.
+    Invalidates any previously issued link for this session.
+    Only the session owner or platform administrator can generate links.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    if not parent.technical_coding_enabled:
+        raise HTTPException(
+            status_code=400,
+            detail="Technical coding round is not enabled for this interview session"
+        )
+
+    duration_minutes = 120
+    if req:
+        if req.expiry_hours is not None:
+            duration_minutes = req.expiry_hours * 60
+        elif req.duration_minutes is not None:
+            duration_minutes = req.duration_minutes
+
+    link_data = await TechnicalSessionService.generate_candidate_link(
+        copilot_session_id=sid_uuid,
+        duration_minutes=duration_minutes,
+    )
+    return link_data
+
+
+@router.get("/{session_id}/technical-coding/access-link", response_model=CandidateLinkStatusResponse)
+async def get_candidate_access_link_status(
+    session_id: str,
+    current_user=Depends(get_current_user),
+):
+    """
+    Inspects candidate link status without exposing the raw token or hash.
+    Only the session owner or platform administrator can inspect link status.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="view")
+
+    if not parent.technical_coding_enabled:
+        return {
+            "session_id": session_id,
+            "has_link": False,
+            "status": "NOT_CONFIGURED",
+            "is_expired": False,
+            "is_revoked": False,
+            "expires_at": None,
+            "created_at": None,
+            "revoked_at": None,
+        }
+
+    status_data = await TechnicalSessionService.get_candidate_link_status(sid_uuid)
+    return status_data
+
+
+@router.delete("/{session_id}/technical-coding/access-link")
+async def revoke_candidate_access_link(
+    session_id: str,
+    current_user=Depends(get_current_user),
+):
+    """
+    Immediately revokes the active candidate access link.
+    Only the session owner or platform administrator can revoke links.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    res = await TechnicalSessionService.revoke_candidate_link(sid_uuid)
+    if not res:
+        raise HTTPException(status_code=404, detail=f"Technical coding session not found for {session_id}")
+
+    return res
+
+
+# ==============================================================================
+# Phase 5: AI Coding Question Generation and Interviewer Controls
+# ==============================================================================
+
+@router.post("/{session_id}/technical-coding/questions/generate", response_model=List[InterviewerQuestionResponse])
+async def generate_technical_coding_questions(
+    session_id: str,
+    req: Optional[QuestionGenerationRequest] = None,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """
+    Generates structured technical coding questions via DeepSeek AI gateway.
+    Only the session owner or platform administrator can generate questions.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    return await TechnicalQuestionService.generate_questions(
+        copilot_session_id=sid_uuid,
+        req=req,
+        active_sessions=active_sessions,
+    )
+
+
+@router.get("/{session_id}/technical-coding/questions", response_model=List[InterviewerQuestionResponse])
+async def list_technical_coding_questions(
+    session_id: str,
+    current_user=Depends(get_current_user),
+):
+    """Lists all technical coding questions in the session for interviewer review."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="view")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        return []
+
+    questions = await TechnicalQuestionService.get_questions_for_session(tech_sess.id)
+    return [TechnicalQuestionService.serialize_question_for_interviewer(q) for q in questions]
+
+
+@router.get("/{session_id}/technical-coding/questions/recommend", response_model=QuestionRecommendationResponse)
+async def recommend_next_technical_coding_question(
+    session_id: str,
+    current_user=Depends(get_current_user),
+):
+    """Provides advisory AI next-question recommendation based on difficulty, coverage, and progress."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="view")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=400, detail="Technical coding round not configured")
+
+    return await TechnicalQuestionService.recommend_next_question(tech_sess.id)
+
+
+@router.get("/{session_id}/technical-coding/questions/{question_id}", response_model=InterviewerQuestionResponse)
+async def get_technical_coding_question_detail(
+    session_id: str,
+    question_id: str,
+    current_user=Depends(get_current_user),
+):
+    """Retrieves full details of a specific question for interviewer inspection."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+        qid_uuid = _uuid.UUID(question_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid session or question ID format")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="view")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not found")
+
+    q = await TechnicalQuestionService.get_question_by_id(qid_uuid, tech_sess.id)
+    if not q:
+        raise HTTPException(status_code=404, detail=f"Question not found: {question_id}")
+
+    return TechnicalQuestionService.serialize_question_for_interviewer(q)
+
+
+@router.put("/{session_id}/technical-coding/questions/{question_id}", response_model=InterviewerQuestionResponse)
+async def update_technical_coding_question(
+    session_id: str,
+    question_id: str,
+    req: QuestionUpdateRequest,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """Modifies question details, test cases, starter code, or metadata."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+        qid_uuid = _uuid.UUID(question_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid session or question ID format")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not found")
+
+    return await TechnicalQuestionService.update_question(
+        technical_session_id=tech_sess.id,
+        question_id=qid_uuid,
+        update_data=req,
+        active_sessions=active_sessions,
+    )
+
+
+@router.post("/{session_id}/technical-coding/questions/{question_id}/approve", response_model=InterviewerQuestionResponse)
+async def approve_technical_coding_question(
+    session_id: str,
+    question_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """Approves a technical coding question for publishing."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+        qid_uuid = _uuid.UUID(question_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid session or question ID format")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not found")
+
+    return await TechnicalQuestionService.approve_question(
+        technical_session_id=tech_sess.id,
+        question_id=qid_uuid,
+        active_sessions=active_sessions,
+    )
+
+
+@router.post("/{session_id}/technical-coding/questions/{question_id}/publish", response_model=InterviewerQuestionResponse)
+async def publish_technical_coding_question(
+    session_id: str,
+    question_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """
+    Publishes a question to the candidate workspace.
+    Explicit interviewer action: AI never automatically publishes questions.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+        qid_uuid = _uuid.UUID(question_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid session or question ID format")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not found")
+
+    return await TechnicalQuestionService.publish_question(
+        technical_session_id=tech_sess.id,
+        question_id=qid_uuid,
+        active_sessions=active_sessions,
+    )
+
+
+@router.post("/{session_id}/technical-coding/questions/{question_id}/unpublish", response_model=InterviewerQuestionResponse)
+async def unpublish_technical_coding_question(
+    session_id: str,
+    question_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """Unpublishes an active question, reverting its status to APPROVED."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+        qid_uuid = _uuid.UUID(question_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid session or question ID format")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not found")
+
+    return await TechnicalQuestionService.unpublish_question(
+        technical_session_id=tech_sess.id,
+        question_id=qid_uuid,
+        active_sessions=active_sessions,
+    )
+
+
+@router.post("/{session_id}/technical-coding/questions/reorder", response_model=List[InterviewerQuestionResponse])
+async def reorder_technical_coding_questions(
+    session_id: str,
+    req: QuestionReorderRequest,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """Reorders questions within the technical coding session."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not found")
+
+    return await TechnicalQuestionService.reorder_questions(
+        technical_session_id=tech_sess.id,
+        orders=req.orders,
+        active_sessions=active_sessions,
+    )
+
+
+@router.delete("/{session_id}/technical-coding/questions/{question_id}")
+async def delete_technical_coding_question(
+    session_id: str,
+    question_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """Deletes a draft or unapproved question. Published questions cannot be deleted without unpublishing."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+        qid_uuid = _uuid.UUID(question_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid session or question ID format")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not found")
+
+    success = await TechnicalQuestionService.delete_question(
+        technical_session_id=tech_sess.id,
+        question_id=qid_uuid,
+        active_sessions=active_sessions,
+    )
+    return {"status": "success", "deleted": success, "question_id": question_id}
+
+
+@router.post("/{session_id}/technical-coding/control")
+async def control_technical_coding_round(
+    session_id: str,
+    req: CodingRoundControlRequest,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    current_user=Depends(get_current_user),
+):
+    """Controls coding round lifecycle (pause, resume, end)."""
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not found")
+
+    return await TechnicalQuestionService.control_round(
+        technical_session_id=tech_sess.id,
+        action=req.action,
+        active_sessions=active_sessions,
+    )
+
+
+
+# ------------------------------------------------------------------------------
+# Interviewer Qualitative AI Evaluation Endpoints (Phase 6B.4.5)
+# ------------------------------------------------------------------------------
+
+@router.get(
+    "/{session_id}/technical-coding/submissions/{submission_id}/evaluation",
+    response_model=QualitativeEvaluationResponse,
+)
+async def get_submission_qualitative_evaluation(
+    session_id: str,
+    submission_id: str,
+    current_user=Depends(get_current_user),
+):
+    """
+    Authenticated interviewer-only endpoint to retrieve qualitative AI evaluation for a coding submission.
+    - Strictly read-only: does not trigger evaluation or create synthetic records.
+    - Enforces interviewer session ownership and multi-tenant isolation.
+    - Validates that submission belongs to the session.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+        sub_uuid = _uuid.UUID(submission_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid session or submission ID format")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="view")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not configured")
+
+    submission = await TechnicalCodingSubmissionModel.get_or_none(
+        id=sub_uuid,
+        technical_session=tech_sess,
+    )
+    if not submission:
+        raise HTTPException(status_code=404, detail=f"Submission '{submission_id}' not found in this session")
+
+    eval_rec = await TechnicalCodingEvaluationModel.get_or_none(submission=submission)
+    if not eval_rec:
+        raise HTTPException(status_code=404, detail=f"Evaluation record not found for submission '{submission_id}'")
+
+    return TechnicalEvaluationService.serialize_evaluation_for_interviewer(eval_rec)
+
+
+@router.post(
+    "/{session_id}/technical-coding/submissions/{submission_id}/evaluation/trigger",
+    response_model=QualitativeEvaluationResponse,
+)
+async def trigger_submission_qualitative_evaluation(
+    session_id: str,
+    submission_id: str,
+    req: Optional[EvaluationTriggerRequest] = None,
+    current_user=Depends(get_current_user),
+):
+    """
+    Authenticated interviewer-only endpoint to trigger or retry qualitative evaluation.
+    - Validates interviewer session ownership with manage permission.
+    - Validates submission belongs to session and is successfully GRADED.
+    - Rejects ungraded (SUBMITTED, RUNNING_TESTS) or invalid submissions with 400.
+    - Enforces retry limits: rejects if evaluation failed permanently or reached max retries.
+    - Dispatches asynchronously via existing durable mechanism and returns current status immediately.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+        sub_uuid = _uuid.UUID(submission_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Invalid session or submission ID format")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    if req and req.rubric_weights:
+        raise HTTPException(
+            status_code=400,
+            detail="Rubric weight overrides are not permitted. Standard 5-dimension weights remain strictly fixed.",
+        )
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        raise HTTPException(status_code=404, detail="Technical coding session not configured")
+
+    submission = await TechnicalCodingSubmissionModel.get_or_none(
+        id=sub_uuid,
+        technical_session=tech_sess,
+    )
+    if not submission:
+        raise HTTPException(status_code=404, detail=f"Submission '{submission_id}' not found in this session")
+
+    if submission.status != SubmissionStatus.GRADED.value:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot evaluate submission with status '{submission.status}'. Only successfully GRADED submissions are eligible.",
+        )
+
+    # Check existing evaluation status & retry budget
+    eval_rec = await TechnicalCodingEvaluationModel.get_or_none(submission=submission)
+    if eval_rec:
+        if eval_rec.status == EvaluationStatus.COMPLETED.value:
+            return TechnicalEvaluationService.serialize_evaluation_for_interviewer(eval_rec)
+        elif eval_rec.status == EvaluationStatus.RUNNING.value:
+            return TechnicalEvaluationService.serialize_evaluation_for_interviewer(eval_rec)
+        elif eval_rec.status == EvaluationStatus.FAILED.value:
+            f_data = eval_rec.evaluation_data or {}
+            retries = int(f_data.get("retry_count", 0))
+            eligible = bool(f_data.get("retry_eligible", True))
+            if not eligible or retries >= Settings.MAX_EVALUATION_RETRIES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Evaluation failed permanently or reached maximum retry limit ({retries}/{Settings.MAX_EVALUATION_RETRIES}).",
+                )
+
+    # Dispatch using existing durable asynchronous mechanism (rubric weights remain strictly fixed)
+    eval_record = await TechnicalEvaluationService.dispatch_evaluation(submission)
+    if not eval_record:
+        eval_record = await TechnicalCodingEvaluationModel.get_or_none(submission=submission)
+        if not eval_record:
+            raise HTTPException(status_code=500, detail="Failed to initialize evaluation dispatch")
+
+    return TechnicalEvaluationService.serialize_evaluation_for_interviewer(eval_record)
+
+
+@router.get(
+    "/{session_id}/technical-coding/evaluations/summary",
+    response_model=SessionEvaluationSummaryResponse,
+)
+async def get_session_evaluations_summary(
+    session_id: str,
+    question_id: Optional[str] = Query(None, description="Optional question ID filter"),
+    current_user=Depends(get_current_user),
+):
+    """
+    Authenticated interviewer-only summary of coding submissions and their qualitative evaluations.
+    - Aggregates status counts and qualitative scores efficiently at database level.
+    - Validates question ownership if question_id is provided.
+    - Does not load full raw JSON payloads into memory.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="view")
+
+    tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
+    if not tech_sess:
+        return SessionEvaluationSummaryResponse(session_id=session_id)
+
+    qid_uuid = None
+    if question_id:
+        try:
+            qid_uuid = _uuid.UUID(question_id)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Invalid question ID format")
+        q_exists = await TechnicalCodingQuestionModel.filter(
+            id=qid_uuid,
+            technical_session=tech_sess,
+        ).exists()
+        if not q_exists:
+            raise HTTPException(status_code=404, detail=f"Question '{question_id}' not found in this session")
+
+    # Fetch submissions for session (filtered by question_id if specified)
+    sub_query = TechnicalCodingSubmissionModel.filter(technical_session=tech_sess)
+    if qid_uuid:
+        sub_query = sub_query.filter(question_id=qid_uuid)
+    submissions = await sub_query.order_by("submission_number").values(
+        "id", "submission_number", "status", "deterministic_score"
+    )
+
+    if not submissions:
+        return SessionEvaluationSummaryResponse(
+            session_id=session_id,
+            question_id=str(qid_uuid) if qid_uuid else None,
+            total_submissions=0,
+        )
+
+    sub_ids = [s["id"] for s in submissions]
+    eval_records = await TechnicalCodingEvaluationModel.filter(
+        submission_id__in=sub_ids
+    ).values("submission_id", "status", "overall_qualitative_score", "evaluated_at")
+
+    eval_by_sub = {e["submission_id"]: e for e in eval_records}
+
+    pending_cnt = 0
+    running_cnt = 0
+    completed_cnt = 0
+    failed_cnt = 0
+    completed_scores = []
+    items = []
+
+    for s in submissions:
+        sid = s["id"]
+        ev = eval_by_sub.get(sid)
+        ev_status = ev["status"] if ev else None
+        ev_score = ev.get("overall_qualitative_score") if ev else None
+        ev_at = ev["evaluated_at"].isoformat() if ev and ev.get("evaluated_at") else None
+
+        if ev_status == EvaluationStatus.PENDING.value:
+            pending_cnt += 1
+        elif ev_status == EvaluationStatus.RUNNING.value:
+            running_cnt += 1
+        elif ev_status == EvaluationStatus.COMPLETED.value:
+            completed_cnt += 1
+            if ev_score is not None:
+                completed_scores.append(ev_score)
+        elif ev_status == EvaluationStatus.FAILED.value:
+            failed_cnt += 1
+
+        items.append(
+            SubmissionEvaluationSummaryItem(
+                submission_id=str(sid),
+                submission_number=s["submission_number"],
+                submission_status=s["status"],
+                deterministic_score=s["deterministic_score"],
+                evaluation_status=ev_status,
+                overall_qualitative_score=ev_score,
+                evaluated_at=ev_at,
+            )
+        )
+
+    avg_score = round(sum(completed_scores) / len(completed_scores), 1) if completed_scores else None
+
+    return SessionEvaluationSummaryResponse(
+        session_id=session_id,
+        question_id=str(qid_uuid) if qid_uuid else None,
+        total_submissions=len(submissions),
+        pending_evaluations=pending_cnt,
+        running_evaluations=running_cnt,
+        completed_evaluations=completed_cnt,
+        failed_evaluations=failed_cnt,
+        average_qualitative_score=avg_score,
+        submissions=items,
+    )
+
+
+@router.websocket("/{session_id}/technical-coding/ws")
+async def interviewer_technical_coding_websocket(
+    websocket: WebSocket,
+    session_id: str,
+):
+    """
+    Real-time interviewer WebSocket connection for Technical Coding Round.
+    - Enforces first-message JWT authentication ({"type": "authenticate", "token": "..."})
+      within 5.0 seconds. Query-string tokens are not accepted to prevent token leakage in URLs.
+    - Decodes JWT access token and verifies active interviewer identity.
+    - Validates session ownership; rejects unauthorized interviewers and candidates (code 4003).
+    - Subscribes connection to TechnicalCodingWSManager for session events.
+    - Streams technical_evaluation.pending, running, completed, failed events in real-time.
+    - Guarantees disconnection never interrupts background evaluation execution.
+    """
+    await websocket.accept()
+    try:
+        try:
+            asyncio.get_running_loop()
+            auth_msg_raw = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+        except RuntimeError:
+            auth_msg_raw = await websocket.receive_text()
+        auth_payload = json.loads(auth_msg_raw)
+        if isinstance(auth_payload, dict) and auth_payload.get("type") == "authenticate":
+            auth_token = auth_payload.get("token")
+        else:
+            logger.warning("[InterviewerWS] Invalid initial message format (expected {type: 'authenticate'})")
+            await websocket.close(code=4001, reason="Invalid authentication payload: expected type 'authenticate'")
+            return
+    except (asyncio.TimeoutError, TimeoutError):
+        logger.warning("[InterviewerWS] Authentication timed out waiting for auth message")
+        await websocket.close(code=4001, reason="Authentication timed out")
+        return
+    except Exception as ex:
+        logger.warning(f"[InterviewerWS] Error parsing auth payload: {ex}")
+        await websocket.close(code=4001, reason="Invalid authentication payload format")
+        return
+
+    if not auth_token or not isinstance(auth_token, str):
+        logger.warning("[InterviewerWS] Missing authentication token")
+        await websocket.close(code=4001, reason="Missing authentication token")
+        return
+
+    # Validate JWT Bearer token
+    try:
+        from services.auth.src.security import decode_access_token
+        from services.auth.src.models.user import UserModel
+        payload = decode_access_token(auth_token.strip())
+        user_id = payload.get("sub")
+        if not user_id:
+            await websocket.close(code=4001, reason="Invalid token payload")
+            return
+        user = await UserModel.get_or_none(id=user_id)
+        if not user or not user.is_active:
+            await websocket.close(code=4003, reason="User inactive or not found")
+            return
+    except Exception as auth_err:
+        logger.warning(f"[InterviewerWS] JWT validation failed: {auth_err}")
+        await websocket.close(code=4001, reason="Invalid authentication token")
+        return
+
+    # Validate session ownership
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        await websocket.close(code=4004, reason="Invalid session ID format")
+        return
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        await websocket.close(code=4004, reason="Session not found")
+        return
+
+    try:
+        _check_copilot_session_ownership(parent, user, action="view")
+    except HTTPException as forbidden_err:
+        logger.warning(f"[InterviewerWS] Ownership check rejected user {user.id} on session {session_id}")
+        await websocket.close(code=4003, reason="Forbidden: you do not own this session")
+        return
+
+    await technical_ws_manager.register_interviewer(session_id, websocket)
+
+    try:
+        # Send initial confirmation message
+        await websocket.send_text(json.dumps({
+            "type": "technical_coding.connection_established",
+            "session_id": session_id,
+            "role": "interviewer",
+            "timestamp": time.time(),
+        }))
+
+        while True:
+            data = await websocket.receive_text()
+            if data == "ping":
+                await websocket.send_text("pong")
+    except WebSocketDisconnect:
+        pass
+    except Exception as ex:
+        logger.debug(f"[InterviewerWS] Exception: {ex}")
+    finally:
+        await technical_ws_manager.unregister_interviewer(session_id, websocket)
+
+
+
+# ------------------------------------------------------------------------------
+# Candidate Public Question & Real-Time Sync Endpoints
+# ------------------------------------------------------------------------------
+
+@router.get("/technical-coding/candidate/question", response_model=Optional[CandidateQuestionResponse])
+async def get_candidate_published_question(
+    token: str = Query(..., min_length=16, max_length=256),
+    request: Request = None,
+    response: Response = None,
+):
+    """
+    Public candidate endpoint to fetch the currently published question.
+    - Authenticated exclusively via candidate access token.
+    - Strictly sanitized: never reveals hidden tests, solutions, or rubric.
+    - Sets Cache-Control: no-store, no-cache.
+    """
+    auth_res = await TechnicalSessionService.validate_candidate_token(token)
+    if not auth_res.get("valid"):
+        status_val = auth_res.get("status", "INVALID")
+        if status_val == "EXPIRED":
+            raise HTTPException(status_code=400, detail="This candidate access link has expired")
+        elif status_val == "REVOKED":
+            raise HTTPException(status_code=400, detail="This candidate access link has been revoked")
+        elif status_val == "INELIGIBLE":
+            raise HTTPException(status_code=400, detail="This technical coding session is no longer active")
+        else:
+            raise HTTPException(status_code=400, detail="Invalid candidate access token")
+
+    if response:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+
+    return auth_res.get("question")
+
+
+@router.websocket("/technical-coding/candidate/ws")
+async def candidate_technical_coding_websocket(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None, max_length=256),
+):
+    """
+    Real-time candidate WebSocket connection.
+    - Uses first-message authentication ({"type": "authenticate", "token": "..."}) to eliminate
+      long-lived access tokens from the WebSocket URL query string and access logs.
+    - Supports optional query token parameter as backward-compatible fallback.
+    - Validates candidate access token server-side before registering subscription or sending events.
+    - Strictly checks session lifecycle and rejects expired/revoked/ineligible sessions.
+    - Restores only the currently published question upon connection or reconnection.
+    - Streams technical_coding.question_published, round_paused, round_resumed, round_ended events in real time.
+    - Guarantees candidate receives only sanitized question data (zero secret/hidden test leakage).
+    """
+    await websocket.accept()
+
+    candidate_token = token if isinstance(token, str) else None
+    if not candidate_token:
+        try:
+            auth_msg_raw = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+            auth_payload = json.loads(auth_msg_raw)
+            if isinstance(auth_payload, dict) and auth_payload.get("type") == "authenticate":
+                candidate_token = auth_payload.get("token")
+            else:
+                logger.warning("[CandidateWS] Invalid initial message format (expected {type: 'authenticate'})")
+                await websocket.close(code=4001, reason="Invalid authentication payload")
+                return
+        except asyncio.TimeoutError:
+            logger.warning("[CandidateWS] Authentication timed out waiting for first auth message")
+            await websocket.close(code=4001, reason="Authentication timed out")
+            return
+        except Exception as ex:
+            logger.warning(f"[CandidateWS] Error parsing auth payload: {ex}")
+            await websocket.close(code=4001, reason="Invalid authentication payload")
+            return
+
+    if not candidate_token or not isinstance(candidate_token, str):
+        logger.warning("[CandidateWS] Missing candidate authentication token")
+        await websocket.close(code=4001, reason="Missing candidate authentication token")
+        return
+
+    auth_res = await TechnicalSessionService.validate_candidate_token(candidate_token)
+    if not auth_res.get("valid"):
+        status_val = auth_res.get("status", "INVALID")
+        status_code = 4003 if status_val in ("EXPIRED", "REVOKED", "INELIGIBLE") else 4001
+        logger.warning(f"[CandidateWS] Candidate token validation failed (status={status_val})")
+        await websocket.close(code=status_code, reason=auth_res.get("detail", "Invalid candidate access token"))
+        return
+
+    session_id = auth_res.get("session_id")
+    await technical_ws_manager.register_candidate(session_id, websocket)
+
+    try:
+        # Immediately push active question and session status upon connection
+        init_payload = {
+            "type": "technical_coding.session_state",
+            "session_id": session_id,
+            "data": {
+                "status": auth_res.get("status"),
+                "question": auth_res.get("question"),
+                "duration_minutes": auth_res.get("duration_minutes"),
+                "started_at": auth_res.get("started_at"),
+            },
+        }
+        await websocket.send_text(json.dumps(init_payload))
+
+        while True:
+            # Keep-alive heartbeat / ping handler
+            data = await websocket.receive_text()
+            if data == "ping":
+                await websocket.send_text("pong")
+    except WebSocketDisconnect:
+        pass
+    except Exception as ex:
+        logger.debug(f"[CandidateWS] Exception: {ex}")
+    finally:
+        await technical_ws_manager.unregister_candidate(session_id, websocket)
+
 
 @router.post("/{session_id}/finalize")
 async def finalize_copilot_report(

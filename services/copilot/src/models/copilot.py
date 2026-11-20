@@ -19,6 +19,7 @@ class CopilotSessionModel(Model):
     meeting_started_at = fields.DatetimeField(null=True)
     meeting_ended_at = fields.DatetimeField(null=True)
     meeting_duration_seconds = fields.IntField(null=True)
+    technical_coding_enabled = fields.BooleanField(default=False)
 
     class Meta:
         table = "copilot_sessions"

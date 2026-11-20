@@ -152,7 +152,11 @@ class CopilotSessionEngine:
         self.last_processed_answer_id: Any = None
         self.confirmed_qa_pairs: List[Dict[str, Any]] = list(confirmed_qa_pairs) if confirmed_qa_pairs else []
         self.last_qa_decision: Optional[Dict[str, Any]] = None
-        self.client = AsyncOpenAI(api_key=Settings.DEEPSEEK_API_KEY, base_url=Settings.DEEPSEEK_BASE_URL)
+        self.client = AsyncOpenAI(
+            api_key=Settings.DEEPSEEK_API_KEY,
+            base_url=Settings.DEEPSEEK_BASE_URL,
+            timeout=Settings.FINAL_EVAL_LEGACY_TIMEOUT
+        )
         self.model = Settings.DEEPSEEK_MODEL
 
         # Phase 3: Event-Driven QA State Machine
@@ -184,7 +188,14 @@ class CopilotSessionEngine:
         self.enable_final_eval_shadow: bool = getattr(Settings, "ENABLE_FINAL_EVAL_SHADOW", True)
         self.enable_optimized_final_eval: bool = getattr(Settings, "ENABLE_OPTIMIZED_FINAL_EVAL", True)
         self.enable_legacy_final_eval_fallback: bool = getattr(Settings, "ENABLE_LEGACY_FINAL_EVAL_FALLBACK", True)
-        self.final_evaluation_comparator = FinalEvaluationComparator(client=self.client, model=self.model)
+        self.final_evaluation_comparator = FinalEvaluationComparator(
+            client=AsyncOpenAI(
+                api_key=Settings.DEEPSEEK_API_KEY,
+                base_url=Settings.DEEPSEEK_BASE_URL,
+                timeout=Settings.FINAL_EVAL_OPTIMIZED_TIMEOUT
+            ),
+            model=self.model
+        )
         self.final_eval_shadow_comparisons: List[Dict[str, Any]] = []
 
         # Restore persisted confirmed_qa_pairs from disk cache if not passed directly
@@ -2890,6 +2901,7 @@ Or when no complete Q/A exists:
                         jd=self.jd,
                         resume=self.resume,
                         custom_prompt=self.custom_prompt,
+                        timeout=Settings.FINAL_EVAL_OPTIMIZED_TIMEOUT,
                         session_id=self.session_id,
                         stage="final_evaluation"
                     )
@@ -2971,7 +2983,8 @@ Or when no complete Q/A exists:
                             confirmed_qa_pairs=self.confirmed_qa_pairs,
                             custom_prompt=self.custom_prompt,
                             session_id=self.session_id,
-                            stage="final_evaluation"
+                            stage="final_evaluation",
+                            timeout=Settings.FINAL_EVAL_LEGACY_TIMEOUT
                         )
                         leg_duration_ms = round((time.time() - leg_start) * 1000, 2)
                         legacy_evidence = legacy_eval_service.format_interview_evidence(self.transcript, self.confirmed_qa_pairs)
