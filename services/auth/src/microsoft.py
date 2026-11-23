@@ -46,6 +46,7 @@ def get_microsoft_config() -> Dict[str, str]:
         f"https://login.microsoftonline.com/{tenant_id}/discovery/v2.0/keys" if tenant_id else "",
     ).strip()
     allowed_domains = os.getenv("MICROSOFT_ALLOWED_DOMAINS") or os.getenv("MICROSOFT_ALLOWED_DOMAIN", "appzlogic.com")
+    admin_emails = os.getenv("MICROSOFT_ADMIN_EMAILS") or os.getenv("ADMIN_EMAILS", "")
 
     return {
         "tenant_id": tenant_id,
@@ -54,7 +55,19 @@ def get_microsoft_config() -> Dict[str, str]:
         "authority": authority,
         "jwks_url": jwks_url,
         "allowed_domains": allowed_domains.strip(),
+        "admin_emails": admin_emails.strip(),
     }
+
+
+def get_microsoft_admin_emails() -> set:
+    """
+    Returns lowercased set of admin emails configured via MICROSOFT_ADMIN_EMAILS (or ADMIN_EMAILS).
+    """
+    cfg = get_microsoft_config()
+    raw = cfg.get("admin_emails", "")
+    if not raw:
+        return set()
+    return {e.strip().lower() for e in raw.split(",") if e.strip()}
 
 
 def validate_microsoft_sso_config(fail_on_missing: bool = False) -> None:
@@ -372,14 +385,18 @@ async def provision_or_resolve_microsoft_user(verified_claims: Dict[str, Any]) -
        - PREVENTS ACCOUNT TAKEOVER: If unlinked email matches, rejects login with 409 Conflict.
          Unlinked accounts cannot be silently claimed by third-party identities.
        - If no account exists:
-         - Provisions a new user account with role='USER' (NEVER 'ADMIN').
+         - Provisions a new user account with role='USER' (or 'ADMIN' if listed in MICROSOFT_ADMIN_EMAILS).
          - Creates federated link in `user_external_identities`.
          - Wrapped in atomic transaction to prevent concurrent duplicate race conditions.
     """
     oid = verified_claims["oid"]
     tid = verified_claims["tid"]
-    email = verified_claims["email"]
+    email = verified_claims["email"].strip().lower()
     name = verified_claims.get("name")
+
+    admin_emails = get_microsoft_admin_emails()
+    is_admin = email in admin_emails
+    target_role = "ADMIN" if is_admin else "USER"
 
     async with in_transaction():
         # 1. Check for existing external identity linkage
@@ -406,10 +423,21 @@ async def provision_or_resolve_microsoft_user(verified_claims: Dict[str, Any]) -
                     detail="This account is disabled. Please contact an administrator.",
                 )
 
+            update_fields = []
             # Update name if previously null
             if name and not user.name:
                 user.name = name
-                await user.save(update_fields=["name", "updated_at"])
+                update_fields.append("name")
+
+            # Promote to ADMIN if configured in MICROSOFT_ADMIN_EMAILS
+            if is_admin and user.role != "ADMIN":
+                logger.info(f"[Auth-Microsoft] Promoting user {user.email} to ADMIN per MICROSOFT_ADMIN_EMAILS configuration.")
+                user.role = "ADMIN"
+                update_fields.append("role")
+
+            if update_fields:
+                update_fields.append("updated_at")
+                await user.save(update_fields=update_fields)
 
             return user
 
@@ -429,7 +457,7 @@ async def provision_or_resolve_microsoft_user(verified_claims: Dict[str, Any]) -
                 ),
             )
 
-        # 3. First-time provisioning: create standard user with role 'USER'
+        # 3. First-time provisioning: create user with role ('ADMIN' if in MICROSOFT_ADMIN_EMAILS else 'USER')
         # SSO-only user has no local password hash. If underlying database enforces a NOT NULL constraint,
         # fallback to an unmatchable locked shadow string "!SSO_MANAGED_IDENTITY!".
         try:
@@ -437,7 +465,7 @@ async def provision_or_resolve_microsoft_user(verified_claims: Dict[str, Any]) -
                 email=email,
                 name=name,
                 password_hash=None,
-                role="USER",
+                role=target_role,
                 is_active=True,
             )
         except Exception as e:
@@ -447,7 +475,7 @@ async def provision_or_resolve_microsoft_user(verified_claims: Dict[str, Any]) -
                     email=email,
                     name=name,
                     password_hash="!SSO_MANAGED_IDENTITY!",
-                    role="USER",
+                    role=target_role,
                     is_active=True,
                 )
             else:
@@ -461,7 +489,7 @@ async def provision_or_resolve_microsoft_user(verified_claims: Dict[str, Any]) -
             email=email,
         )
 
-        logger.info(f"[Auth-Microsoft] Successfully provisioned new standard user: {email} (ID: {new_user.id}, OID: {oid})")
+        logger.info(f"[Auth-Microsoft] Successfully provisioned new user: {email} (Role: {new_user.role}, ID: {new_user.id}, OID: {oid})")
         return new_user
 
 

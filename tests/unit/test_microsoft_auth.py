@@ -965,3 +965,56 @@ async def test_get_microsoft_config(monkeypatch):
 
 
 
+
+
+@pytest.mark.asyncio
+async def test_microsoft_admin_provisioning_via_env(monkeypatch):
+    """When an email is configured in MICROSOFT_ADMIN_EMAILS, first-time login assigns role ADMIN."""
+    monkeypatch.setenv("MICROSOFT_ADMIN_EMAILS", "leadadmin@appzlogic.com,ops@appzlogic.com")
+
+    token = create_mock_ms_token(
+        oid="ms-user-oid-admin-1",
+        email="leadadmin@appzlogic.com",
+        name="Lead Admin",
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.post("/api/auth/microsoft", json={"access_token": token})
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["role"] == "ADMIN"
+
+        user = await UserModel.get(email="leadadmin@appzlogic.com")
+        assert user.role == "ADMIN"
+
+
+@pytest.mark.asyncio
+async def test_microsoft_admin_promotion_for_existing_user(monkeypatch):
+    """Existing user with role USER is promoted to ADMIN upon login if added to MICROSOFT_ADMIN_EMAILS."""
+    token = create_mock_ms_token(
+        oid="ms-user-oid-promo",
+        email="promo@appzlogic.com",
+        name="Promo User",
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # First login without admin config -> role USER
+        monkeypatch.delenv("MICROSOFT_ADMIN_EMAILS", raising=False)
+        monkeypatch.delenv("ADMIN_EMAILS", raising=False)
+        res1 = await client.post("/api/auth/microsoft", json={"access_token": token})
+        assert res1.status_code == 200
+        assert res1.json()["role"] == "USER"
+
+        user = await UserModel.get(email="promo@appzlogic.com")
+        assert user.role == "USER"
+
+        # Second login with email in MICROSOFT_ADMIN_EMAILS -> promoted to ADMIN
+        monkeypatch.setenv("MICROSOFT_ADMIN_EMAILS", "promo@appzlogic.com")
+        res2 = await client.post("/api/auth/microsoft", json={"access_token": token})
+        assert res2.status_code == 200
+        assert res2.json()["role"] == "ADMIN"
+
+        await user.refresh_from_db()
+        assert user.role == "ADMIN"
