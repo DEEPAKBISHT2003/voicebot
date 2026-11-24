@@ -418,13 +418,6 @@ export const CopilotSession: React.FC = () => {
     try {
       localStorage.removeItem(storageKey);
     } catch {}
-    if (id) {
-      try {
-        await stopCopilot(id);
-      } catch (e) {
-        console.error('Failed to stop copilot session on backend:', e);
-      }
-    }
     navigate('/');
   };
 
@@ -455,9 +448,9 @@ export const CopilotSession: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-secondary p-4 rounded-xl border border-border-gray shadow-sm">
         <div className="flex items-center gap-3">
           <button
-            onClick={handleEndSession}
+            onClick={() => navigate('/')}
             className="flex items-center justify-center p-2 rounded-lg hover:bg-border-gray/30 text-muted-gray hover:text-primary transition-all"
-            title="Exit Room"
+            title="Back to Directory"
           >
             <ArrowLeft className="h-5 w-5" />
           </button>

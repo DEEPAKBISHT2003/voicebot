@@ -79,7 +79,7 @@ async def websocket_endpoint(
             db_session = await repo.load_session(session_id)
             is_service_off = db_session.get("service_off", False) or os.path.exists(os.path.join("interviews", session_id, "service_off.flag"))
             final_report = db_session.get("final_report")
-            is_completed = bool(final_report) or is_service_off
+            is_completed = bool(final_report and isinstance(final_report, dict) and final_report.get("is_finalized") is True) or is_service_off
             jd = db_session.get("jd", "")
             resume = db_session.get("resume", "")
             engine = CopilotSessionEngine(session_id, repo, db_session.get("transcript", []), jd=jd, resume=resume)
@@ -142,7 +142,7 @@ async def websocket_endpoint(
         try:
             db_session = await repo.load_session(session_id)
             final_report = db_session.get("final_report")
-            is_completed = bool(final_report) or db_session.get("service_off", False)
+            is_completed = bool(final_report and isinstance(final_report, dict) and final_report.get("is_finalized") is True) or db_session.get("service_off", False)
             sess["engine"] = CopilotSessionEngine(
                 session_id, 
                 repo, 
@@ -182,7 +182,8 @@ async def websocket_endpoint(
             sess["engine"] = CopilotSessionEngine(session_id, repo, [], jd="", resume="")
 
     # Guard against reactivating completed or permanently stopped Service Off sessions
-    has_final_report = bool(sess.get("final_report"))
+    rep = sess.get("final_report")
+    has_final_report = bool(rep and isinstance(rep, dict) and rep.get("is_finalized") is True)
     is_service_off = sess.get("service_off", False) or os.path.exists(os.path.join("interviews", session_id, "service_off.flag"))
     if has_final_report or is_service_off or sess.get("is_active") is False:
         sess["service_off"] = is_service_off
@@ -524,7 +525,9 @@ async def websocket_endpoint(
                     await asyncio.sleep(0.25)
                     # Check shutdown conditions
                     is_off = sess.get("service_off") or os.path.exists(os.path.join(Settings.DEFAULT_STORAGE_DIR, session_id, "service_off.flag"))
-                    is_finalizing = sess.get("session_state") in ("FINALIZING", "GENERATING_REPORT", "REPORT_READY") or bool(sess.get("final_report"))
+                    rep = sess.get("final_report")
+                    has_final_report = bool(rep and isinstance(rep, dict) and rep.get("is_finalized") is True)
+                    is_finalizing = sess.get("session_state") in ("FINALIZING", "GENERATING_REPORT", "REPORT_READY") or has_final_report
                     if is_off or sess.get("is_active") is False or is_finalizing:
                         logger.info(f"[CopilotWS] [Monitor Stopped] Natural shutdown condition met for session {session_id} (is_off={is_off}, is_finalizing={is_finalizing})")
                         break
@@ -578,7 +581,9 @@ async def websocket_endpoint(
 
                 # Guard against inactive or service off sessions during live transport
                 is_off = sess.get("service_off") or os.path.exists(os.path.join("interviews", session_id, "service_off.flag"))
-                if is_off or sess.get("is_active") is False or bool(sess.get("final_report")):
+                rep = sess.get("final_report")
+                has_final_report = bool(rep and isinstance(rep, dict) and rep.get("is_finalized") is True)
+                if is_off or sess.get("is_active") is False or has_final_report:
                     logger.info(f"[CopilotWS] Session {session_id} is inactive or Service Off. Closing native captions socket.")
                     if sess.get("engine"):
                         sess["engine"].stop_qa_checkpoint()
@@ -751,7 +756,9 @@ async def websocket_endpoint(
 
             # 2. Check if this is a transient reconnect or permanent session termination
             is_off = sess.get("service_off") or os.path.exists(os.path.join(Settings.DEFAULT_STORAGE_DIR, session_id, "service_off.flag"))
-            is_finalizing = sess.get("session_state") in ("FINALIZING", "GENERATING_REPORT", "REPORT_READY") or bool(sess.get("final_report"))
+            rep = sess.get("final_report")
+            has_final_report = bool(rep and isinstance(rep, dict) and rep.get("is_finalized") is True)
+            is_finalizing = sess.get("session_state") in ("FINALIZING", "GENERATING_REPORT", "REPORT_READY") or has_final_report
             is_session_ended = is_off or sess.get("is_active") is False or is_finalizing
 
             if not is_session_ended:
