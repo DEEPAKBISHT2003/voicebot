@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } from '../hooks/useCopilotAudio';
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
-import { stopCopilot, serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf } from '../../api/copilot';
+import { serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
 import { useAuth } from '../../context/AuthContext';
 
@@ -413,7 +413,7 @@ export const CopilotSession: React.FC = () => {
     }
   };
 
-  const handleEndSession = async () => {
+  const handleExitSession = () => {
     stopConnection();
     try {
       localStorage.removeItem(storageKey);
@@ -448,7 +448,7 @@ export const CopilotSession: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-secondary p-4 rounded-xl border border-border-gray shadow-sm">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => navigate('/')}
+            onClick={handleExitSession}
             className="flex items-center justify-center p-2 rounded-lg hover:bg-border-gray/30 text-muted-gray hover:text-primary transition-all"
             title="Back to Directory"
           >
