@@ -870,6 +870,8 @@ async def list_interviews(
                     if not rec.get("organizer_email") and not rec.get("organizer"):
                         rec["organizer_email"] = "admin@voicebot.com" if is_admin else user_email
                         rec["organizer"] = rec["organizer_email"]
+                    rec["is_ongoing"] = is_session_ongoing(str(rec.get("session_id") or sid), rec, active_sessions, copilot_active)
+                    rec["timestamp"] = normalize_iso_timestamp(rec.get("timestamp"))
                     page_records.append(rec)
 
             if is_paginated:
@@ -991,6 +993,8 @@ async def list_interviews(
             if not rec.get("organizer_email") and not rec.get("organizer"):
                 rec["organizer_email"] = "admin@voicebot.com" if is_admin else user_email
                 rec["organizer"] = rec["organizer_email"]
+            rec["is_ongoing"] = is_session_ongoing(str(rec.get("session_id") or ""), rec, active_sessions, copilot_active)
+            rec["timestamp"] = normalize_iso_timestamp(rec.get("timestamp"))
 
         total = len(records_by_id)
         total_pages = math.ceil(total / page_size) if total > 0 else 0

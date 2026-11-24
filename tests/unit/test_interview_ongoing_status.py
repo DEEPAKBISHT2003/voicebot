@@ -21,9 +21,7 @@ import os
 import uuid
 from unittest.mock import MagicMock, patch, AsyncMock
 import pytest
-from fastapi.testclient import TestClient
 
-from services.main import app
 from services.interview.src.api.interviews import is_session_ongoing
 
 
@@ -57,21 +55,8 @@ def test_is_session_ongoing_logic(tmp_path):
     assert is_session_ongoing(session_id, {}, active_sessions, copilot_active) is False
 
     # 6. Service off on disk (interviews/<id>/service_off.flag) -> False
-    flag_dir = os.path.join("interviews", session_id)
-    os.makedirs(flag_dir, exist_ok=True)
-    flag_path = os.path.join(flag_dir, "service_off.flag")
-    try:
-        with open(flag_path, "w") as f:
-            f.write("1")
+    with patch("os.path.exists", return_value=True):
         assert is_session_ongoing(session_id, {}, {session_id: {"is_active": True}}, {}) is False
-    finally:
-        if os.path.exists(flag_path):
-            os.remove(flag_path)
-        if os.path.exists(flag_dir):
-            try:
-                os.rmdir(flag_dir)
-            except Exception:
-                pass
 
     # 7. Local bot subprocess exited (process crash/termination) -> False
     mock_exited_proc = MagicMock()
@@ -101,8 +86,114 @@ def test_is_session_ongoing_logic(tmp_path):
     assert is_session_ongoing(session_id, {}, {}, {}) is False
 
 
-def test_api_list_interviews_ongoing_field():
-    client = TestClient(app)
+class DummyState:
+    def __init__(self):
+        self.active_sessions = {}
+        self.copilot_sessions = {}
+        self.copilot_repo = None
+
+
+class DummyApp:
+    def __init__(self):
+        self.state = DummyState()
+
+
+class DummyRequest:
+    def __init__(self, query_params=None):
+        self.query_params = query_params or {}
+        self.app = DummyApp()
+
+
+class DummyUser:
+    def __init__(self, id_val, email, role="ADMIN"):
+        self.id = id_val
+        self.email = email
+        self.role = role
+
+
+@pytest.mark.asyncio
+async def test_api_list_interviews_ongoing_field_unified_page():
+    """Verify is_ongoing is correctly populated via repo.query_unified_page primary path."""
+    from services.interview.src.api.interviews import list_interviews
+
+    ongoing_sid = str(uuid.uuid4())
+    completed_sid = str(uuid.uuid4())
+
+    mock_db_records = {
+        completed_sid: {
+            "session_id": completed_sid,
+            "timestamp": "2026-10-21T09:00:00Z",
+            "candidate_name": "Completed Candidate",
+            "organizer_email": "admin@voicebot.com",
+            "transcript": [{"speaker": "Interviewer", "text": "Hi"}],
+            "final_report": {"is_finalized": True},
+        }
+    }
+
+    mock_copilot_records = {
+        ongoing_sid: {
+            "session_id": ongoing_sid,
+            "timestamp": "2026-10-21T10:00:00Z",
+            "candidate_name": "Live Candidate",
+            "organizer_email": "admin@voicebot.com",
+            "transcript": [],
+            "final_report": None,
+        }
+    }
+
+    mock_repo = AsyncMock()
+    mock_repo.query_unified_page = AsyncMock(return_value=(2, [
+        {"session_id": ongoing_sid, "timestamp": "2026-10-21T10:00:00Z"},
+        {"session_id": completed_sid, "timestamp": "2026-10-21T09:00:00Z"},
+    ]))
+    mock_repo.load_sessions_by_ids = AsyncMock(return_value=mock_db_records)
+
+    mock_copilot_repo = AsyncMock()
+    mock_copilot_repo.load_sessions_by_ids = AsyncMock(return_value=mock_copilot_records)
+
+    req = DummyRequest(query_params={"page": "1", "limit": "20"})
+    req.app.state.active_sessions = {}
+    req.app.state.copilot_sessions = {
+        ongoing_sid: {
+            "session_id": ongoing_sid,
+            "is_active": True,
+            "service_off": False,
+            "transcript": [],
+        }
+    }
+    req.app.state.copilot_repo = mock_copilot_repo
+
+    user = DummyUser(uuid.uuid4(), "admin@voicebot.com", role="ADMIN")
+
+    mock_conn = MagicMock()
+    mock_conn.capabilities.dialect = "sqlite"
+    mock_conn.execute_query_dict = AsyncMock(return_value=[{"session_id": ongoing_sid}])
+
+    with patch("tortoise.Tortoise.get_connection", return_value=mock_conn):
+        result = await list_interviews(
+            request=req,
+            page=1,
+            limit=20,
+            offset=None,
+            search=None,
+            repo=mock_repo,
+            active_sessions={},
+            current_user=user
+        )
+
+    assert isinstance(result, dict)
+    items = result.get("items", [])
+    assert len(items) == 2
+
+    by_id = {item["session_id"]: item for item in items}
+    assert by_id[ongoing_sid]["is_ongoing"] is True
+    assert by_id[completed_sid]["is_ongoing"] is False
+
+
+@pytest.mark.asyncio
+async def test_api_list_interviews_ongoing_field_fallback():
+    """Verify is_ongoing is correctly populated via fallback path when query_unified_page is absent."""
+    from services.interview.src.api.interviews import list_interviews
 
     ongoing_sid = str(uuid.uuid4())
     completed_sid = str(uuid.uuid4())
@@ -118,7 +209,7 @@ def test_api_list_interviews_ongoing_field():
         }
     ]
 
-    mock_copilot_sessions = [
+    mock_copilot_records = [
         {
             "session_id": ongoing_sid,
             "timestamp": "2026-10-21T10:00:00Z",
@@ -129,8 +220,18 @@ def test_api_list_interviews_ongoing_field():
         }
     ]
 
-    # Active copilot session in app.state
-    app.state.copilot_sessions = {
+    # Concrete class without query_unified_page
+    class FallbackRepo:
+        async def list_all_sessions(self, **kwargs):
+            return mock_db_records
+
+    class FallbackCopilotRepo:
+        async def list_sessions(self, **kwargs):
+            return mock_copilot_records
+
+    req = DummyRequest(query_params={"page": "1", "limit": "20"})
+    req.app.state.active_sessions = {}
+    req.app.state.copilot_sessions = {
         ongoing_sid: {
             "session_id": ongoing_sid,
             "is_active": True,
@@ -138,27 +239,25 @@ def test_api_list_interviews_ongoing_field():
             "transcript": [],
         }
     }
-    app.state.active_sessions = {}
+    req.app.state.copilot_repo = FallbackCopilotRepo()
 
-    mock_current_user = MagicMock()
-    mock_current_user.id = uuid.uuid4()
-    mock_current_user.email = "admin@voicebot.com"
-    mock_current_user.role = "ADMIN"
+    user = DummyUser(uuid.uuid4(), "admin@voicebot.com", role="ADMIN")
 
-    from services.auth.src.deps import get_current_user
-    app.dependency_overrides[get_current_user] = lambda: mock_current_user
+    result = await list_interviews(
+        request=req,
+        page=1,
+        limit=20,
+        offset=None,
+        search=None,
+        repo=FallbackRepo(),
+        active_sessions={},
+        current_user=user
+    )
 
-    try:
-        with patch("services.interview.src.repositories.postgres_repository.PostgresInterviewRepository.list_all_sessions", new_callable=AsyncMock, return_value=mock_db_records), \
-             patch("services.copilot.src.services.repository.CopilotRepository.list_sessions", new_callable=AsyncMock, return_value=mock_copilot_sessions):
+    assert isinstance(result, dict)
+    items = result.get("items", [])
+    assert len(items) == 2
 
-            resp = client.get("/api/interviews")
-            assert resp.status_code == 200
-            items = resp.json()
-            assert len(items) >= 2
-
-            by_id = {item["session_id"]: item for item in items}
-            assert by_id[ongoing_sid]["is_ongoing"] is True
-            assert by_id[completed_sid]["is_ongoing"] is False
-    finally:
-        app.dependency_overrides.clear()
+    by_id = {item["session_id"]: item for item in items}
+    assert by_id[ongoing_sid]["is_ongoing"] is True
+    assert by_id[completed_sid]["is_ongoing"] is False

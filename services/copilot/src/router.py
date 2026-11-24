@@ -123,7 +123,20 @@ async def stop_copilot(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
+    is_admin = (getattr(current_user, "role", "") == "ADMIN")
+    user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
+    user_email = getattr(current_user, "email", None)
+
     if session_id in active_sessions:
+        sess = active_sessions[session_id]
+        sess_uid = str(sess.get("user_id") or "") if sess.get("user_id") else None
+        sess_email = sess.get("organizer_email")
+        if not is_admin:
+            matches_user = bool(user_id_str and sess_uid == user_id_str)
+            matches_email = bool(user_email and sess_email and sess_email.strip().lower() == user_email.strip().lower())
+            if (sess_uid or sess_email) and not (matches_user or matches_email):
+                raise HTTPException(status_code=403, detail="You do not have permission to stop this session.")
+
         # Mark inactive
         active_sessions[session_id]["is_active"] = False
         active_sessions[session_id]["status"] = "Session stopped."
@@ -561,6 +574,20 @@ async def service_off_copilot(
     Dedicated SERVICE OFF endpoint (User / Frontend initiated):
     Invokes the EXACT same teardown path as automatic disconnect.
     """
+    is_admin = (getattr(current_user, "role", "") == "ADMIN")
+    user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
+    user_email = getattr(current_user, "email", None)
+
+    if session_id in active_sessions:
+        sess = active_sessions[session_id]
+        sess_uid = str(sess.get("user_id") or "") if sess.get("user_id") else None
+        sess_email = sess.get("organizer_email")
+        if not is_admin:
+            matches_user = bool(user_id_str and sess_uid == user_id_str)
+            matches_email = bool(user_email and sess_email and sess_email.strip().lower() == user_email.strip().lower())
+            if (sess_uid or sess_email) and not (matches_user or matches_email):
+                raise HTTPException(status_code=403, detail="You do not have permission to disconnect this session.")
+
     logger.info(f"[CopilotServiceOff] Received SERVICE OFF request for session: {session_id}")
     return await execute_service_off_teardown(
         session_id=session_id,
@@ -1022,16 +1049,17 @@ async def finalize_copilot_report(
     db_session = None
     try:
         db_session = await repo.load_session(session_id)
-        if db_session.get("final_report"):
+        rep = db_session.get("final_report")
+        if rep and isinstance(rep, dict) and rep.get("is_finalized") is True:
             logger.info(f"Returning already finalized report from DB for session {session_id} (zero LLM calls)")
             if session_id in active_sessions:
                 active_sessions[session_id]["is_active"] = False
-                active_sessions[session_id]["final_report"] = db_session["final_report"]
+                active_sessions[session_id]["final_report"] = rep
                 active_sessions[session_id]["report_ready"] = True
                 active_sessions[session_id]["report_status"] = "ready"
                 active_sessions[session_id]["session_state"] = "REPORT_READY"
                 active_sessions[session_id]["status"] = "Service Disconnected"
-            return db_session["final_report"]
+            return rep
     except FileNotFoundError:
         pass
 
@@ -1040,14 +1068,15 @@ async def finalize_copilot_report(
         sess = active_sessions[session_id]
 
         # Idempotency check: if report already finalized for active session, return it
-        if sess.get("final_report"):
+        rep = sess.get("final_report")
+        if rep and isinstance(rep, dict) and rep.get("is_finalized") is True:
             logger.info(f"Returning already finalized report for active session {session_id}")
             sess["is_active"] = False
             sess["report_ready"] = True
             sess["report_status"] = "ready"
             sess["session_state"] = "REPORT_READY"
             sess["status"] = "Service Disconnected"
-            return sess["final_report"]
+            return rep
 
         engine = sess["engine"]
 
