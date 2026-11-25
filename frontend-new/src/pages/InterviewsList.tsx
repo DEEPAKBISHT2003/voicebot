@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import {
@@ -16,7 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { listInterviews, getRecordingUrl, getResumeUrl } from '../api/interview';
-import type { InterviewSession, PaginatedInterviewsResponse } from '../types';
+import type { InterviewSession, PaginatedInterviewsResponse, ListInterviewsParams } from '../types';
+import type { AnalyticsDatePreset } from '../types/analytics';
 import { useAuth } from '../context/AuthContext';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
@@ -386,6 +387,44 @@ export const InterviewsList: React.FC = () => {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedSession, setSelectedSession] = useState<InterviewSession | null>(null);
 
+  // App timezone for date boundaries
+  const appTimezone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
+    } catch {
+      return 'Asia/Kolkata';
+    }
+  }, []);
+
+  // Filter state synchronized with InterviewActivityAnalytics
+  const [filterState, setFilterState] = useState<{
+    preset: AnalyticsDatePreset;
+    startDate?: string;
+    endDate?: string;
+    userId?: string;
+  }>({
+    preset: 'all_time',
+    userId: 'all',
+  });
+
+  const handleAnalyticsFilterChange = useCallback((newFilters: {
+    preset: AnalyticsDatePreset;
+    startDate?: string;
+    endDate?: string;
+    userId?: string;
+  }) => {
+    setFilterState((prev) => {
+      const isSame =
+        prev.preset === newFilters.preset &&
+        prev.startDate === newFilters.startDate &&
+        prev.endDate === newFilters.endDate &&
+        prev.userId === newFilters.userId;
+      if (isSame) return prev;
+      setCurrentPage(1);
+      return newFilters;
+    });
+  }, []);
+
   // Debounce search query by 300ms and synchronize currentPage reset in the same tick
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -402,6 +441,27 @@ export const InterviewsList: React.FC = () => {
   }, [searchQuery]);
 
 
+  // Active filters indicator
+  const hasActiveFilters =
+    filterState.preset !== 'all_time' ||
+    Boolean(filterState.userId && filterState.userId !== 'all');
+
+  const interviewsQueryKey = useMemo(() => {
+    if (!hasActiveFilters) {
+      return ['interviews', currentPage, pageSize, debouncedSearch];
+    }
+    return [
+      'interviews',
+      currentPage,
+      pageSize,
+      debouncedSearch,
+      filterState.preset,
+      filterState.startDate,
+      filterState.endDate,
+      filterState.userId,
+    ];
+  }, [hasActiveFilters, currentPage, pageSize, debouncedSearch, filterState]);
+
   // Load interviews using TanStack Query
   const {
     data: paginationData,
@@ -411,13 +471,28 @@ export const InterviewsList: React.FC = () => {
     error,
     refetch,
   } = useQuery<PaginatedInterviewsResponse>({
-    queryKey: ['interviews', currentPage, pageSize, debouncedSearch],
-    queryFn: () =>
-      listInterviews({
+    queryKey: interviewsQueryKey,
+    queryFn: () => {
+      const params: ListInterviewsParams = {
         page: currentPage,
         limit: pageSize,
         search: debouncedSearch || undefined,
-      }),
+      };
+      if (filterState.preset && filterState.preset !== 'all_time') {
+        params.preset = filterState.preset;
+        params.timezone = appTimezone;
+      }
+      if (filterState.startDate) {
+        params.start_date = filterState.startDate;
+      }
+      if (filterState.endDate) {
+        params.end_date = filterState.endDate;
+      }
+      if (filterState.userId && filterState.userId !== 'all') {
+        params.user_id = filterState.userId;
+      }
+      return listInterviews(params);
+    },
     refetchInterval: 10000, // 10-second polling interval
     staleTime: 10000,
     placeholderData: keepPreviousData,
@@ -479,7 +554,7 @@ export const InterviewsList: React.FC = () => {
       </div>
 
       {/* Interview Activity Analytics Section */}
-      <InterviewActivityAnalytics />
+      <InterviewActivityAnalytics onFilterChange={handleAnalyticsFilterChange} />
 
       {/* Filter and search bar */}
       <div className="flex items-center gap-3">
@@ -526,16 +601,22 @@ export const InterviewsList: React.FC = () => {
         </div>
       ) : sessions.length === 0 ? (
         <EmptyState
-          title={debouncedSearch ? 'No matching records' : 'No meeting sessions'}
+          title={
+            debouncedSearch || filterState.preset !== 'all_time' || (isAdmin && filterState.userId !== 'all')
+              ? 'No matching records'
+              : 'No meeting sessions'
+          }
           description={
             debouncedSearch
               ? `We couldn't find any session matching "${debouncedSearch}". Try adjusting your keywords.`
-              : isAdmin
-                ? 'No meeting observer sessions have been recorded yet.'
-                : 'You haven\'t launched any meeting observer sessions yet. Launch one to see it listed here.'
+              : filterState.preset !== 'all_time' || (isAdmin && filterState.userId !== 'all')
+                ? 'No interview sessions match the selected filters. Try choosing a different date range or user.'
+                : isAdmin
+                  ? 'No meeting observer sessions have been recorded yet.'
+                  : 'You haven\'t launched any meeting observer sessions yet. Launch one to see it listed here.'
           }
-          actionLabel={debouncedSearch ? undefined : 'Launch Meeting Observer'}
-          onAction={debouncedSearch ? undefined : () => navigate('/meeting-observer')}
+          actionLabel={debouncedSearch || filterState.preset !== 'all_time' || (isAdmin && filterState.userId !== 'all') ? undefined : 'Launch Meeting Observer'}
+          onAction={debouncedSearch || filterState.preset !== 'all_time' || (isAdmin && filterState.userId !== 'all') ? undefined : () => navigate('/meeting-observer')}
           icon={<FolderOpen className="h-6 w-6" />}
         />
       ) : (

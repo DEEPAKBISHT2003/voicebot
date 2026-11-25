@@ -39,6 +39,21 @@ export const listInterviews = async (
   if (params?.search && params.search.trim().length > 0) {
     queryParams.search = params.search.trim();
   }
+  if (params?.preset && params.preset !== 'all_time') {
+    queryParams.preset = params.preset;
+  }
+  if (params?.start_date) {
+    queryParams.start_date = params.start_date;
+  }
+  if (params?.end_date) {
+    queryParams.end_date = params.end_date;
+  }
+  if (params?.user_id && params.user_id !== 'all') {
+    queryParams.user_id = params.user_id;
+  }
+  if (params?.timezone) {
+    queryParams.timezone = params.timezone;
+  }
 
   const res = await api.get<PaginatedInterviewsResponse>('/interviews', {
     params: queryParams,

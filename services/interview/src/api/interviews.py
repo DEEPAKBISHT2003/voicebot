@@ -26,8 +26,28 @@ from services.interview.src.api.deps import (
     get_active_sessions_ws
 )
 from services.auth.src.deps import get_current_user
+from services.auth.src.models.user import UserModel
+from services.interview.src.api.analytics import parse_analytics_date_boundaries
 
 router = APIRouter(prefix="/api")
+
+def _session_in_date_range(sess_dict: dict, start_dt: Optional[datetime.datetime], end_dt: Optional[datetime.datetime]) -> bool:
+    """Checks whether a session falls into timezone-aware half-open interval [start_dt, end_dt)."""
+    if not start_dt or not end_dt:
+        return True
+    raw_ts = sess_dict.get("meeting_started_at") or sess_dict.get("timestamp")
+    if not raw_ts:
+        return True
+    try:
+        if isinstance(raw_ts, datetime.datetime):
+            dt = raw_ts if raw_ts.tzinfo else raw_ts.replace(tzinfo=datetime.timezone.utc)
+        else:
+            dt = datetime.datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return start_dt <= dt.astimezone(datetime.timezone.utc) < end_dt
+    except Exception:
+        return True
 
 def classify_speaker_role(text: str, raw_spk: Optional[str], speaker_map: dict) -> str:
     """Hybrid role classifier: combines high-speed linguistic patterns with Deepgram diarization pitch tags."""
@@ -644,6 +664,11 @@ async def list_interviews(
     limit: int = Query(20, ge=1, le=100, description="Items per page (default 20, max 100)"),
     offset: Optional[int] = Query(None, ge=0, description="Legacy offset parameter"),
     search: Optional[str] = Query(None, description="Optional search term"),
+    preset: Optional[str] = Query(None, description="Preset: today, yesterday, this_week, this_month, all_time, custom"),
+    start_date: Optional[str] = Query(None, description="Start date YYYY-MM-DD (custom range)"),
+    end_date: Optional[str] = Query(None, description="End date YYYY-MM-DD (custom range)"),
+    user_id: Optional[str] = Query(None, description="Target user ID (admin only) or 'all'"),
+    timezone: Optional[str] = Query(None, description="Timezone for boundary alignment (default: Asia/Kolkata)"),
     repo=Depends(get_repo),
     active_sessions=Depends(get_active_sessions),
     current_user=Depends(get_current_user),
@@ -656,8 +681,62 @@ async def list_interviews(
         actual_offset = (target_page - 1) * page_size if is_paginated else (offset if offset is not None else 0)
 
         is_admin = (getattr(current_user, "role", "") == "ADMIN")
-        user_id_str = str(current_user.id) if current_user else None
-        user_email = current_user.email if current_user else None
+        user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
+        user_email = getattr(current_user, "email", None)
+
+        # Normalize Query defaults when invoked directly in unit tests without HTTP ASGI runner
+        norm_preset = preset if isinstance(preset, str) else None
+        norm_start_date = start_date if isinstance(start_date, str) else None
+        norm_end_date = end_date if isinstance(end_date, str) else None
+        norm_user_id = user_id if isinstance(user_id, str) else None
+        norm_timezone = timezone if isinstance(timezone, str) else None
+
+        # Parse date boundaries if preset or custom dates provided
+        start_utc, end_utc, applied_preset, resolved_tz, start_display, end_display = parse_analytics_date_boundaries(
+            preset=norm_preset,
+            start_date=norm_start_date,
+            end_date=norm_end_date,
+            timezone_str=norm_timezone,
+        )
+
+        # RBAC and Target User Resolution
+        filter_all_users = False
+        target_user_id: Optional[str] = None
+        target_user_email: Optional[str] = None
+
+        if not is_admin:
+            if norm_user_id and str(norm_user_id).strip().lower() not in (str(user_id_str).lower() if user_id_str else "", "me"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Access denied: Regular users can only access their own interview sessions.",
+                )
+            target_user_id = user_id_str
+            target_user_email = user_email
+        else:
+            if norm_user_id:
+                uid_param = str(norm_user_id).strip()
+                if uid_param.lower() in ("all", "all_users", "*"):
+                    filter_all_users = True
+                else:
+                    target_user = None
+                    try:
+                        import uuid
+                        target_uuid = uuid.UUID(uid_param)
+                        target_user = await UserModel.get_or_none(id=target_uuid)
+                    except Exception:
+                        try:
+                            target_user = await UserModel.get_or_none(email=uid_param.lower())
+                        except Exception:
+                            target_user = None
+
+                    if not target_user:
+                        target_user_id = uid_param
+                        target_user_email = uid_param
+                    else:
+                        target_user_id = str(target_user.id)
+                        target_user_email = target_user.email
+            else:
+                filter_all_users = True
 
         copilot_repo = getattr(request.app.state, "copilot_repo", None)
         if copilot_repo is None:
@@ -668,6 +747,17 @@ async def list_interviews(
                 logger.warning(f"Could not load CopilotRepository: {ce}")
 
         copilot_active = getattr(request.app.state, "copilot_sessions", {})
+
+        def _session_matches_user(s_dict: dict) -> bool:
+            if is_admin and filter_all_users:
+                return True
+            s_uid = str(s_dict.get("user_id") or "")
+            s_email = str(s_dict.get("organizer_email") or s_dict.get("organizer") or "").strip().lower()
+            t_uid = str(target_user_id or "")
+            t_email = str(target_user_email or "").strip().lower()
+            matches_uid = bool(t_uid and s_uid and s_uid == t_uid)
+            matches_email = bool(t_email and s_email and s_email == t_email)
+            return matches_uid or matches_email
 
         def _session_matches_search(s_dict: dict, query_str: str) -> bool:
             q = query_str.lower().strip()
@@ -684,20 +774,20 @@ async def list_interviews(
             # 1. Collect matching active in-memory sessions
             matching_active: Dict[str, dict] = {}
             for sid, sess in active_sessions.items():
-                sess_uid = str(sess.get("user_id") or "")
-                sess_email = sess.get("organizer_email")
-                if not is_admin and sess_uid != user_id_str and sess_email != user_email:
+                if not _session_matches_user(sess):
                     continue
                 if search and not _session_matches_search(sess, search):
+                    continue
+                if not _session_in_date_range(sess, start_utc, end_utc):
                     continue
                 matching_active[str(sid)] = sess
 
             for sid, cs in copilot_active.items():
-                cs_uid = str(cs.get("user_id") or "")
-                cs_email = cs.get("organizer_email")
-                if not is_admin and cs_uid != user_id_str and cs_email != user_email:
+                if not _session_matches_user(cs):
                     continue
                 if search and not _session_matches_search(cs, search):
+                    continue
+                if not _session_in_date_range(cs, start_utc, end_utc):
                     continue
                 if str(sid) not in matching_active:
                     matching_active[str(sid)] = cs
@@ -739,21 +829,25 @@ async def list_interviews(
             # 3. Query unified database pagination with LIMIT and OFFSET
             if k == 0:
                 total, page_keys = await repo.query_unified_page(
-                    user_id=user_id_str,
-                    is_admin=is_admin,
-                    organizer_email=user_email,
+                    user_id=target_user_id,
+                    is_admin=is_admin and filter_all_users,
+                    organizer_email=target_user_email,
                     search=search,
                     limit=page_size,
                     offset=actual_offset,
+                    start_utc=start_utc,
+                    end_utc=end_utc,
                 )
             else:
                 db_total, _ = await repo.query_unified_page(
-                    user_id=user_id_str,
-                    is_admin=is_admin,
-                    organizer_email=user_email,
+                    user_id=target_user_id,
+                    is_admin=is_admin and filter_all_users,
+                    organizer_email=target_user_email,
                     search=search,
                     limit=0,
                     offset=0,
+                    start_utc=start_utc,
+                    end_utc=end_utc,
                 )
                 total = db_total + k
                 if actual_offset < k:
@@ -761,12 +855,14 @@ async def list_interviews(
                     needed_db = page_size - len(in_mem_slice)
                     if needed_db > 0:
                         _, db_keys = await repo.query_unified_page(
-                            user_id=user_id_str,
-                            is_admin=is_admin,
-                            organizer_email=user_email,
+                            user_id=target_user_id,
+                            is_admin=is_admin and filter_all_users,
+                            organizer_email=target_user_email,
                             search=search,
                             limit=needed_db,
                             offset=0,
+                            start_utc=start_utc,
+                            end_utc=end_utc,
                         )
                     else:
                         db_keys = []
@@ -774,12 +870,14 @@ async def list_interviews(
                 else:
                     db_offset = actual_offset - k
                     _, page_keys = await repo.query_unified_page(
-                        user_id=user_id_str,
-                        is_admin=is_admin,
-                        organizer_email=user_email,
+                        user_id=target_user_id,
+                        is_admin=is_admin and filter_all_users,
+                        organizer_email=target_user_email,
                         search=search,
                         limit=page_size,
                         offset=db_offset,
+                        start_utc=start_utc,
+                        end_utc=end_utc,
                     )
 
             total_pages = math.ceil(total / page_size) if total > 0 else 0
@@ -887,14 +985,20 @@ async def list_interviews(
         # Fallback for mock repositories or environments without key-based methods
         fetch_limit = (actual_offset + page_size) if page_size else None
         if hasattr(repo, "list_all_sessions"):
-            interview_sessions = await repo.list_all_sessions(
+            all_int_sessions = await repo.list_all_sessions(
                 limit=fetch_limit,
                 offset=0,
-                user_id=user_id_str,
-                is_admin=is_admin,
-                organizer_email=user_email,
+                user_id=target_user_id,
+                is_admin=is_admin and filter_all_users,
+                organizer_email=target_user_email,
                 search=search
             )
+            interview_sessions = [
+                s for s in (all_int_sessions or [])
+                if _session_matches_user(s)
+                and (not search or _session_matches_search(s, search))
+                and _session_in_date_range(s, start_utc, end_utc)
+            ]
         else:
             session_ids = await repo.list_sessions()
             if fetch_limit:
@@ -903,9 +1007,10 @@ async def list_interviews(
             for sid in session_ids:
                 try:
                     s_rec = await repo.load_session(sid)
-                    if is_admin or (s_rec.get("user_id") == user_id_str) or (s_rec.get("organizer_email") == user_email):
+                    if _session_matches_user(s_rec):
                         if not search or _session_matches_search(s_rec, search):
-                            interview_sessions.append(s_rec)
+                            if _session_in_date_range(s_rec, start_utc, end_utc):
+                                interview_sessions.append(s_rec)
                 except Exception:
                     pass
 
@@ -914,19 +1019,20 @@ async def list_interviews(
         }
 
         for sid, sess in active_sessions.items():
-            sess_uid = str(sess.get("user_id") or "")
-            sess_email = sess.get("organizer_email")
-            if not is_admin:
-                if sess_uid != user_id_str and sess_email != user_email:
-                    continue
+            if not _session_matches_user(sess):
+                continue
+            if search and not _session_matches_search(sess, search):
+                continue
+            if not _session_in_date_range(sess, start_utc, end_utc):
+                continue
 
             existing_rec = records_by_id.get(str(sid))
             records_by_id[str(sid)] = {
                 "session_id": str(sid),
                 "timestamp": (existing_rec.get("timestamp") if existing_rec else None) or sess.get("timestamp"),
-                "user_id": sess_uid or None,
-                "organizer_email": sess_email or user_email,
-                "organizer": sess_email or user_email,
+                "user_id": sess.get("user_id") or None,
+                "organizer_email": sess.get("organizer_email") or user_email,
+                "organizer": sess.get("organizer_email") or user_email,
                 "interviewer": sess.get("interviewer"),
                 "candidate_name": sess.get("candidate_name"),
                 "jd": sess.get("jd", ""),
@@ -940,14 +1046,20 @@ async def list_interviews(
                 copilot_sessions = await copilot_repo.list_sessions(
                     limit=fetch_limit,
                     offset=0,
-                    user_id=user_id_str,
-                    is_admin=is_admin,
-                    organizer_email=user_email,
+                    user_id=target_user_id,
+                    is_admin=is_admin and filter_all_users,
+                    organizer_email=target_user_email,
                     search=search
                 )
-                for cs in copilot_sessions:
+                for cs in (copilot_sessions or []):
                     cs_id = str(cs.get("session_id", ""))
                     if not cs_id:
+                        continue
+                    if not _session_matches_user(cs):
+                        continue
+                    if search and not _session_matches_search(cs, search):
+                        continue
+                    if not _session_in_date_range(cs, start_utc, end_utc):
                         continue
 
                     # If active in memory, prefer freshest in-memory transcript & timestamp
@@ -1015,6 +1127,8 @@ async def list_interviews(
                 "total_pages": total_pages,
             }
         return sliced_records
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
