@@ -28,18 +28,18 @@ def calculate_deterministic_score(
     hidden_total: int,
     visible_weight: float = 0.30,
     hidden_weight: float = 0.70,
-) -> int:
+) -> Optional[int]:
     """
     Computes deterministic correctness score on a 0-100 integer scale:
     - Default weights: 30% visible test cases, 70% hidden test cases.
     - If only visible tests exist: 100% visible test score.
     - If only hidden tests exist: 100% hidden test score.
-    - If no test cases exist: 0.
+    - If no test cases exist: None (indicates automated testing is not configured).
     - Result is bounded in [0, 100].
     """
     total_tests = visible_total + hidden_total
     if total_tests == 0:
-        return 0
+        return None
 
     if visible_total > 0 and hidden_total > 0:
         vis_ratio = visible_passed / visible_total
@@ -534,21 +534,22 @@ class DeterministicGradingService:
         total_passed = visible_passed + hidden_passed
         total_tests_count = visible_total + hidden_total
 
-        score = calculate_deterministic_score(
-            visible_passed=visible_passed,
-            visible_total=visible_total,
-            hidden_passed=hidden_passed,
-            hidden_total=hidden_total,
-        )
-
         if total_tests_count == 0:
-            grading_status = GradingStatus.FAILED.value
-        elif total_passed == total_tests_count:
-            grading_status = GradingStatus.PASSED.value
-        elif total_passed > 0:
-            grading_status = GradingStatus.PARTIAL.value
+            score = None
+            grading_status = None
         else:
-            grading_status = GradingStatus.FAILED.value
+            score = calculate_deterministic_score(
+                visible_passed=visible_passed,
+                visible_total=visible_total,
+                hidden_passed=hidden_passed,
+                hidden_total=hidden_total,
+            )
+            if total_passed == total_tests_count:
+                grading_status = GradingStatus.PASSED.value
+            elif total_passed > 0:
+                grading_status = GradingStatus.PARTIAL.value
+            else:
+                grading_status = GradingStatus.FAILED.value
 
         execution_status = (
             ExecutionStatus.FAILED.value if has_compilation_error else ExecutionStatus.SUCCESS.value

@@ -81,12 +81,11 @@ class EvaluationStatus(str, Enum):
 
 
 class RubricDimension(str, Enum):
-    """The 5 core dimensions for qualitative code evaluation."""
-    CODE_QUALITY = "code_quality"
+    """The 4 core dimensions for qualitative code evaluation."""
     PROBLEM_SOLVING = "problem_solving"
+    CODE_QUALITY = "code_quality"
     TIME_COMPLEXITY = "time_complexity"
     SPACE_COMPLEXITY = "space_complexity"
-    BEST_PRACTICES = "best_practices"
 
 
 class ExecutionContract(str, Enum):
@@ -129,11 +128,10 @@ EVALUATION_RETRY_BACKOFF_SECONDS = 30.0
 EVALUATION_SWEEPER_INTERVAL_SECONDS = 60.0
 
 DEFAULT_RUBRIC_WEIGHTS: Dict[str, float] = {
-    RubricDimension.CODE_QUALITY.value: 0.20,
-    RubricDimension.PROBLEM_SOLVING.value: 0.25,
+    RubricDimension.PROBLEM_SOLVING.value: 0.35,
+    RubricDimension.CODE_QUALITY.value: 0.25,
     RubricDimension.TIME_COMPLEXITY.value: 0.20,
-    RubricDimension.SPACE_COMPLEXITY.value: 0.15,
-    RubricDimension.BEST_PRACTICES.value: 0.20,
+    RubricDimension.SPACE_COMPLEXITY.value: 0.20,
 }
 
 
@@ -172,12 +170,12 @@ def calculate_weighted_score(
     scores: Dict[str, Union[int, float]],
     weights: Optional[Dict[str, float]] = None,
     scale: int = 10,
-) -> int:
+) -> float:
     """
     Deterministically calculates the overall qualitative score using configured rubric weights.
-    Dimension scores are clamped between 0 and 10.
+    Each dimension score must be numeric and within 0-10.
     Under no circumstances is an LLM-supplied overall score trusted or used.
-    Result is rounded to nearest integer on the specified scale (default: 10).
+    Result is rounded to two decimal places on the specified scale (default: 10).
     """
     effective_weights = weights if weights is not None else DEFAULT_RUBRIC_WEIGHTS
     validate_rubric_weights(effective_weights)
@@ -187,12 +185,16 @@ def calculate_weighted_score(
         raw_score = scores.get(dim_name)
         if raw_score is None:
             raise ValueError(f"Missing score for dimension '{dim_name}'")
-        if not isinstance(raw_score, (int, float)):
+        if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
             raise ValueError(f"Score for '{dim_name}' must be numeric, got {type(raw_score).__name__}")
-        clamped_score = max(float(MIN_RUBRIC_SCORE), min(float(MAX_RUBRIC_SCORE), float(raw_score)))
-        weighted_sum += clamped_score * weight
+        val = float(raw_score)
+        if val < float(MIN_RUBRIC_SCORE) or val > float(MAX_RUBRIC_SCORE):
+            raise ValueError(
+                f"Score for '{dim_name}' must be between {MIN_RUBRIC_SCORE} and {MAX_RUBRIC_SCORE}, got {val}"
+            )
+        weighted_sum += val * weight
 
     if scale == 100:
-        return int(round(weighted_sum * 10.0))
-    return int(round(weighted_sum))
+        return round(weighted_sum * 10.0, 2)
+    return round(weighted_sum, 2)
 

@@ -69,54 +69,11 @@ def run_async(coro):
 
 VALID_LLM_OUTPUT_DICT = {
     "dimensions": {
-        "code_quality": {
-            "score": 8,
-            "explanation": "Clear function breakdown with idiomatic variable names.",
-            "evidence": "def two_sum(nums, target):",
-            "suggestions": ["Add type hints."],
-        },
-        "problem_solving": {
-            "score": 9,
-            "explanation": "Optimal single-pass hash map approach handles duplicates.",
-            "evidence": "seen_map[val] = idx",
-            "suggestions": [],
-        },
-        "time_complexity": {
-            "score": 9,
-            "expected": "O(N)",
-            "estimated": "O(N)",
-            "explanation": "Single iteration through array with O(1) hash map lookups.",
-            "suggestions": [],
-        },
-        "space_complexity": {
-            "score": 8,
-            "expected": "O(N)",
-            "estimated": "O(N)",
-            "explanation": "Auxiliary hash map stores at most N elements.",
-            "suggestions": [],
-        },
-        "best_practices": {
-            "score": 8,
-            "explanation": "Proper exception handling and early return guards.",
-            "evidence": "if not nums: return []",
-            "suggestions": [],
-        },
-    },
-    "overall_assessment": {
-        "strengths": [
-            "Optimal O(N) time complexity approach using hash map.",
-            "Clean, readable variable naming and early termination guards.",
-        ],
-        "weaknesses": [
-            "Missing docstrings on private helper routines.",
-        ],
-        "improvement_areas": [
-            "Add PEP 484 type annotations for parameters and return types.",
-        ],
-        "interviewer_feedback": (
-            "Strong candidate performance demonstrating excellent algorithmic problem solving and clean coding conventions."
-        ),
-    },
+        "problem_solving": {"score": 9},
+        "code_quality": {"score": 8},
+        "time_complexity": {"score": 9},
+        "space_complexity": {"score": 8},
+    }
 }
 
 

@@ -401,93 +401,52 @@ class CandidateSubmissionResponse(BaseModel):
 # Phase 6B.4: Asynchronous AI Qualitative Evaluation & Rubric Schemas
 # ==============================================================================
 
-class QualitativeStandardDimension(BaseModel):
+class QualitativeNumericDimension(BaseModel):
     """
-    Standard evaluation dimension schema (Code Quality, Problem-Solving, Best Practices).
-    Enforces 0-10 integer score boundaries, detailed explanation, evidence, and suggestions.
+    Numeric evaluation dimension schema.
+    Enforces 0-10 numeric score boundaries with two-decimal rounding and no explanatory text.
     """
-    score: int = Field(..., ge=MIN_RUBRIC_SCORE, le=MAX_RUBRIC_SCORE, description="Evaluation score on a 0-10 integer scale")
-    explanation: str = Field(..., min_length=1, description="Detailed qualitative assessment explaining the score")
-    evidence: Optional[str] = Field(default=None, description="Direct code excerpts or observations from candidate submission")
-    suggestions: List[str] = Field(default_factory=list, description="Actionable improvement suggestions")
+    score: float = Field(..., ge=MIN_RUBRIC_SCORE, le=MAX_RUBRIC_SCORE, description="Evaluation score on a 0-10 numeric scale")
 
     @validator("score", pre=True)
-    def coerce_and_validate_score(cls, v: Any) -> int:
-        if v is None:
-            raise ValueError("Score cannot be None")
+    def coerce_and_validate_score(cls, v: Any) -> float:
+        if v is None or isinstance(v, bool):
+            raise ValueError("Score must be a numeric value between 0 and 10")
         try:
             val = float(v)
         except (TypeError, ValueError):
             raise ValueError(f"Score must be a numeric value between {MIN_RUBRIC_SCORE} and {MAX_RUBRIC_SCORE}, got {v}")
         if val < MIN_RUBRIC_SCORE or val > MAX_RUBRIC_SCORE:
             raise ValueError(f"Score must be between {MIN_RUBRIC_SCORE} and {MAX_RUBRIC_SCORE}, got {val}")
-        return int(round(val))
+        return round(val, 2)
 
 
-class ComplexityDimension(BaseModel):
-    """
-    Asymptotic complexity evaluation dimension (Time Complexity, Space Complexity).
-    Includes Big-O asymptotic notations, explanations, and suggestions.
-    """
-    score: int = Field(..., ge=MIN_RUBRIC_SCORE, le=MAX_RUBRIC_SCORE, description="Evaluation score on a 0-10 integer scale")
-    expected: Optional[str] = Field(default=None, description="Expected optimal complexity (e.g., O(N))")
-    estimated: Optional[str] = Field(default=None, description="Candidate implementation estimated complexity (e.g., O(N^2))")
-    explanation: str = Field(..., min_length=1, description="Detailed explanation of asymptotic analysis")
-    suggestions: List[str] = Field(default_factory=list, description="Actionable optimization suggestions")
-
-    @validator("score", pre=True)
-    def coerce_and_validate_score(cls, v: Any) -> int:
-        if v is None:
-            raise ValueError("Score cannot be None")
-        try:
-            val = float(v)
-        except (TypeError, ValueError):
-            raise ValueError(f"Score must be a numeric value between {MIN_RUBRIC_SCORE} and {MAX_RUBRIC_SCORE}, got {v}")
-        if val < MIN_RUBRIC_SCORE or val > MAX_RUBRIC_SCORE:
-            raise ValueError(f"Score must be between {MIN_RUBRIC_SCORE} and {MAX_RUBRIC_SCORE}, got {val}")
-        return int(round(val))
-
-
-class CodeQualityDimension(QualitativeStandardDimension):
+class CodeQualityDimension(QualitativeNumericDimension):
     """Code Quality dimension: readability, naming, structure, maintainability."""
     pass
 
 
-class ProblemSolvingDimension(QualitativeStandardDimension):
+class ProblemSolvingDimension(QualitativeNumericDimension):
     """Problem-Solving Approach dimension: algorithm selection, correctness, decomposition, edge cases."""
     pass
 
 
-class TimeComplexityDimension(ComplexityDimension):
-    """Time Complexity dimension: asymptotic runtime, bottlenecks, unnecessary loops."""
+class TimeComplexityDimension(QualitativeNumericDimension):
+    """Time Complexity dimension: asymptotic runtime efficiency."""
     pass
 
 
-class SpaceComplexityDimension(ComplexityDimension):
-    """Space Complexity dimension: auxiliary memory usage, data structure overhead."""
-    pass
-
-
-class BestPracticesDimension(QualitativeStandardDimension):
-    """Best Practices dimension: idiomatic language conventions, error handling, clean abstractions."""
+class SpaceComplexityDimension(QualitativeNumericDimension):
+    """Space Complexity dimension: auxiliary memory efficiency."""
     pass
 
 
 class EvaluationDimensions(BaseModel):
-    """Structured container for all 5 qualitative evaluation dimensions."""
-    code_quality: CodeQualityDimension
+    """Structured container for all 4 qualitative evaluation dimensions."""
     problem_solving: ProblemSolvingDimension
+    code_quality: CodeQualityDimension
     time_complexity: TimeComplexityDimension
     space_complexity: SpaceComplexityDimension
-    best_practices: BestPracticesDimension
-
-
-class OverallQualitativeAssessment(BaseModel):
-    """Executive qualitative summary generated by AI evaluation."""
-    strengths: List[str] = Field(default_factory=list, description="Candidate key strengths identified in code")
-    weaknesses: List[str] = Field(default_factory=list, description="Candidate weaknesses identified in code")
-    improvement_areas: List[str] = Field(default_factory=list, description="Targeted areas for engineering improvement")
-    interviewer_feedback: Optional[str] = Field(default=None, description="Concise briefing summary tailored for the interviewer")
 
 
 class RawAIQualitativeEvaluation(BaseModel):
@@ -496,7 +455,6 @@ class RawAIQualitativeEvaluation(BaseModel):
     Excludes the final overall qualitative score to ensure it is calculated deterministically in backend.
     """
     dimensions: EvaluationDimensions
-    overall_assessment: OverallQualitativeAssessment
 
 
 class QualitativeEvaluationResponse(BaseModel):
@@ -507,12 +465,12 @@ class QualitativeEvaluationResponse(BaseModel):
     id: str
     submission_id: str
     status: str
-    code_quality_score: Optional[int] = None
-    algorithmic_efficiency_score: Optional[int] = None
-    edge_case_awareness_score: Optional[int] = None
-    problem_solving_score: Optional[int] = None
-    space_complexity_score: Optional[int] = None
-    overall_qualitative_score: Optional[int] = None
+    code_quality_score: Optional[float] = None
+    algorithmic_efficiency_score: Optional[float] = None
+    edge_case_awareness_score: Optional[float] = None
+    problem_solving_score: Optional[float] = None
+    space_complexity_score: Optional[float] = None
+    overall_qualitative_score: Optional[float] = None
     feedback: Optional[str] = None
     strengths: List[str] = Field(default_factory=list)
     weaknesses: List[str] = Field(default_factory=list)
@@ -552,7 +510,7 @@ class SubmissionEvaluationSummaryItem(BaseModel):
     submission_status: str
     deterministic_score: Optional[int] = None
     evaluation_status: Optional[str] = None
-    overall_qualitative_score: Optional[int] = None
+    overall_qualitative_score: Optional[float] = None
     evaluated_at: Optional[str] = None
 
 
@@ -568,6 +526,109 @@ class SessionEvaluationSummaryResponse(BaseModel):
     average_qualitative_score: Optional[float] = None
     submissions: List[SubmissionEvaluationSummaryItem] = Field(default_factory=list)
 
+
+class TechnicalCodingReportSessionSummary(BaseModel):
+    """Summary of technical coding session status and problem description."""
+    coding_round_status: str
+    question_title: Optional[str] = None
+    problem_description: Optional[str] = None
+    programming_language: Optional[str] = None
+    submission_attempts_count: int = 0
+    latest_submission_status: Optional[str] = None
+
+
+class TechnicalCodingReportDeterministicEvaluation(BaseModel):
+    """Deterministic grading metrics and test case pass rates."""
+    deterministic_score: Optional[int] = None
+    total_test_cases: int = 0
+    passed_test_cases: int = 0
+    failed_test_cases: int = 0
+    visible_tests_passed: int = 0
+    visible_tests_total: int = 0
+    hidden_tests_passed: int = 0
+    hidden_tests_total: int = 0
+    grading_status: Optional[str] = None
+
+
+class TechnicalCodingReportQualitativeEvaluation(BaseModel):
+    """AI qualitative evaluation 4-dimension rubric scores."""
+    evaluation_status: str
+    overall_score: Optional[float] = None
+    problem_solving_score: Optional[float] = None
+    code_quality_score: Optional[float] = None
+    time_complexity_score: Optional[float] = None
+    space_complexity_score: Optional[float] = None
+    error: Optional[str] = None
+
+
+class TechnicalCodingReportSubmissionHistoryItem(BaseModel):
+    """Snapshot of a submission attempt in the interview report."""
+    submission_id: str
+    question_id: Optional[str] = None
+    question_number: Optional[int] = None
+    submission_number: int
+    submitted_at: Optional[str] = None
+    programming_language: str
+    source_code: str
+    status: str
+    execution_status: Optional[str] = None
+    grading_status: Optional[str] = None
+    deterministic_score: Optional[int] = None
+    total_test_cases: int = 0
+    passed_test_cases: int = 0
+    failed_test_cases: int = 0
+    visible_tests_passed: int = 0
+    visible_tests_total: int = 0
+    hidden_tests_passed: int = 0
+    hidden_tests_total: int = 0
+    evaluation_status: Optional[str] = None
+    overall_qualitative_score: Optional[float] = None
+
+
+class TechnicalCodingReportQuestionSummary(BaseModel):
+    """Summary of a coding problem included in the report."""
+    question_id: str
+    question_number: int
+    title: str
+    description: str
+    difficulty: str
+    programming_language: Optional[str] = None
+    status: str
+
+
+class TechnicalCodingReportQuestionAssessment(BaseModel):
+    """Independent per-question coding assessment (submissions and qualitative evaluation)."""
+    question_id: str
+    question_number: int
+    question_title: str
+    problem_description: Optional[str] = None
+    difficulty: Optional[str] = None
+    language: Optional[str] = None
+    status: str
+    attempts_count: int = 0
+    question_score: Optional[float] = None
+    latest_submission: Optional[Dict[str, Any]] = None
+    selected_submission: Optional[Dict[str, Any]] = None
+    submission_history: List[TechnicalCodingReportSubmissionHistoryItem] = Field(default_factory=list)
+    deterministic_evaluation: TechnicalCodingReportDeterministicEvaluation
+    qualitative_evaluation: TechnicalCodingReportQualitativeEvaluation
+
+
+class TechnicalCodingReportResponse(BaseModel):
+    """Complete technical coding assessment report section."""
+    has_technical_coding: bool = True
+    session_id: str
+    coding_round_status: str
+    coding_round_score: Optional[float] = None
+    session_summary: TechnicalCodingReportSessionSummary
+    deterministic_evaluation: TechnicalCodingReportDeterministicEvaluation
+    qualitative_evaluation: TechnicalCodingReportQualitativeEvaluation
+    latest_submission: Optional[Dict[str, Any]] = None
+    selected_submission: Optional[Dict[str, Any]] = None
+    submissions: List[TechnicalCodingReportSubmissionHistoryItem] = Field(default_factory=list)
+    questions: List[TechnicalCodingReportQuestionSummary] = Field(default_factory=list)
+    question_reports: List[TechnicalCodingReportQuestionAssessment] = Field(default_factory=list)
+    sessions: Optional[List[Dict[str, Any]]] = None
 
 
 

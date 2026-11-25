@@ -131,7 +131,7 @@ class TechnicalCodingSubmissionModel(Model):
             ("question", "submission_number"),
             ("technical_session", "idempotency_key"),
         )
-        ordering = ["question", "submission_number"]
+        ordering = ["submission_number"]
 
     async def save(self, *args, **kwargs):
         """

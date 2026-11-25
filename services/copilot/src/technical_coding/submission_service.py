@@ -238,6 +238,8 @@ class TechnicalSubmissionService:
             "description": question.description,
             "difficulty": question.difficulty,
             "topic": question.topic,
+            "input": q_data.get("input"),
+            "expected_output": q_data.get("expected_output"),
             "constraints": q_data.get("constraints") or [],
             "starter_code": q_data.get("starter_code") or {},
             "input_format": q_data.get("input_format"),

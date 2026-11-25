@@ -234,3 +234,15 @@ class TestPhase6B1ModelsAndMigration:
 
                 assert sub.status == SubmissionStatus.GRADED.value
                 assert sub.deterministic_score == 100
+
+    def test_submission_meta_ordering_uses_scalar_question_id_and_resolves_cleanly(self):
+        """Regression test: Meta.ordering must use scalar fields (not FK relation 'question') so Tortoise resolves queries cleanly."""
+        from tortoise.fields.relational import RelationalField
+
+        ordering = TechnicalCodingSubmissionModel._meta.ordering
+        assert len(ordering) >= 1
+        for field_name, _ in ordering:
+            field_obj = TechnicalCodingSubmissionModel._meta.fields_map[field_name]
+            assert not isinstance(field_obj, RelationalField), (
+                f"Meta.ordering field '{field_name}' must not be a RelationalField"
+            )

@@ -208,6 +208,19 @@ class CopilotRepository:
             raise FileNotFoundError(f"Copilot record not found for session: {session_id}")
         is_service_off = os.path.exists(os.path.join("interviews", str(sid_uuid), "service_off.flag")) or os.path.exists(os.path.join(self.directory, str(sid_uuid), "service_off.flag"))
 
+        # Phase 2.3.1: Check if technical coding in final_report needs refresh from background evaluation
+        if session.final_report and isinstance(session.final_report, dict):
+            try:
+                from services.copilot.src.technical_coding.report_service import TechnicalCodingReportService
+                refreshed_rep, rep_updated = await TechnicalCodingReportService.refresh_report_technical_coding(
+                    session.session_id, session.final_report
+                )
+                if rep_updated:
+                    session.final_report = refreshed_rep
+                    await CopilotSessionModel.filter(session_id=sid_uuid).update(final_report=refreshed_rep)
+            except Exception as tc_sync_err:
+                logger.debug(f"[Repository] Notice refreshing technical coding for report {session_id}: {tc_sync_err}")
+
         # Phase 2S: Load persisted initial suggestions if available
         initial_suggestions = []
         for target_dir in [os.path.join("interviews", str(sid_uuid)), os.path.join(self.directory, str(sid_uuid))]:

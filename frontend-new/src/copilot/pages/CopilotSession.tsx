@@ -24,6 +24,7 @@ import {
 import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } from '../hooks/useCopilotAudio';
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
 import { TechnicalCodingInterviewerPanel } from '../components/TechnicalCodingInterviewerPanel';
+import { TechnicalCodingReportSection } from '../components/TechnicalCodingReportSection';
 import { stopCopilot, serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf, getCandidateLinkStatus } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
 import { useAuth } from '../../context/AuthContext';
@@ -1438,6 +1439,9 @@ export const CopilotSession: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Technical Coding Assessment Section */}
+          <TechnicalCodingReportSection technicalCoding={finalReport?.technical_coding} />
 
           {/* Validation Matrix Section */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

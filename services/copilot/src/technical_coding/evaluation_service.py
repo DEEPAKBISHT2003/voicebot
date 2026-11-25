@@ -3,7 +3,7 @@ import time
 import json
 import asyncio
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Dict, Any, Union, List
+from typing import Optional, Dict, Any, Union, List, Tuple
 from openai import AsyncOpenAI
 from pydantic import ValidationError
 from tortoise.exceptions import IntegrityError
@@ -62,6 +62,62 @@ def clean_json_loads(text: str) -> dict:
             except Exception:
                 pass
         raise
+
+
+EXPECTED_DIMENSION_KEYS = (
+    "problem_solving",
+    "code_quality",
+    "time_complexity",
+    "space_complexity",
+)
+
+
+def _normalize_raw_evaluation_payload(parsed: Any) -> Any:
+    """
+    Narrowly scoped normalization before RawAIQualitativeEvaluation validation:
+    1. Converts list-form `dimensions` into a 4-key dict only when every item maps
+       unambiguously and uniquely to the 4 expected dimension keys (never discards
+       unknown dimensions or silently overwrites duplicates).
+    2. Wraps bare numeric dimension values (e.g. `8`) into `{"score": 8}` without
+       fabricating missing scores.
+    """
+    if not isinstance(parsed, dict):
+        return parsed
+
+    normalized = dict(parsed)
+    dims = normalized.get("dimensions")
+
+    if isinstance(dims, list):
+        mapped: Dict[str, Any] = {}
+        expected_set = set(EXPECTED_DIMENSION_KEYS)
+        can_convert = True
+        for item in dims:
+            if not isinstance(item, dict):
+                can_convert = False
+                break
+            raw_key = item.get("dimension") or item.get("name") or item.get("key")
+            if not isinstance(raw_key, str) or not raw_key.strip():
+                can_convert = False
+                break
+            clean_key = raw_key.strip().lower().replace("-", "_").replace(" ", "_")
+            if clean_key not in expected_set or clean_key in mapped:
+                can_convert = False
+                break
+            mapped[clean_key] = {
+                k: v for k, v in item.items() if k not in ("dimension", "name", "key")
+            }
+        if can_convert:
+            dims = mapped
+            normalized["dimensions"] = dims
+
+    if isinstance(dims, dict):
+        updated_dims = dict(dims)
+        for dim_key, dim_val in dims.items():
+            if not isinstance(dim_val, bool) and isinstance(dim_val, (int, float)):
+                updated_dims[dim_key] = {"score": dim_val}
+        normalized["dimensions"] = updated_dims
+
+    return normalized
 
 
 def _model_to_dict(model_obj: Any) -> dict:
@@ -193,6 +249,9 @@ class TechnicalEvaluationService:
             else:
                 safe_error = err[:250]
 
+        calc_score = raw_eval_data.get("calculated_score") if isinstance(raw_eval_data, dict) else None
+        overall_score = calc_score if isinstance(calc_score, (int, float)) and not isinstance(calc_score, bool) else eval_record.overall_qualitative_score
+
         return QualitativeEvaluationResponse(
             id=str(eval_record.id),
             submission_id=str(getattr(eval_record, "submission_id", None) or getattr(eval_record, "_submission_id", "")),
@@ -202,7 +261,7 @@ class TechnicalEvaluationService:
             edge_case_awareness_score=eval_record.edge_case_awareness_score,
             problem_solving_score=eval_record.problem_solving_score,
             space_complexity_score=dim_data.get("space_complexity", {}).get("score") if isinstance(dim_data, dict) else None,
-            overall_qualitative_score=eval_record.overall_qualitative_score,
+            overall_qualitative_score=overall_score,
             feedback=eval_record.feedback,
             strengths=eval_record.strengths or [],
             weaknesses=raw_eval_data.get("overall_assessment", {}).get("weaknesses", []) if isinstance(raw_eval_data, dict) else [],
@@ -274,21 +333,37 @@ class TechnicalEvaluationService:
     def _build_system_prompt(self) -> str:
         return """You are a Principal Software Engineer and Staff Technical Interviewer evaluating a candidate's code submission for a technical coding interview.
 
-Your responsibility is to conduct a thorough, objective qualitative evaluation of the submitted code across exactly 5 dimensions:
-1. code_quality: Readability, variable and function naming conventions, organization, modularity, and maintainability.
-2. problem_solving: Soundness of algorithmic approach, problem decomposition, handling of boundary/edge conditions, and logical correctness.
-3. time_complexity: Asymptotic Big-O runtime analysis comparing expected optimal complexity vs candidate implementation, identifying inefficient loops, recursion depths, or bottlenecks.
-4. space_complexity: Asymptotic Big-O auxiliary memory analysis comparing expected optimal space vs candidate implementation, identifying unnecessary allocations or data structure overhead.
-5. best_practices: Idiomatic language conventions (Python / JavaScript), defensive coding, error handling, DRY principles, and clean abstractions.
+Your responsibility is to conduct an objective numerical evaluation of the submitted code across exactly 4 dimensions:
+1. problem_solving: Soundness of algorithmic approach, problem decomposition, handling of boundary/edge conditions, and logical correctness.
+2. code_quality: Readability, variable and function naming conventions, organization, modularity, and maintainability.
+3. time_complexity: Asymptotic Big-O runtime efficiency compared against the expected optimal complexity.
+4. space_complexity: Asymptotic Big-O auxiliary memory efficiency compared against the expected optimal space.
 
 Scoring & Output Rules:
-- Score every dimension strictly on an integer scale from 0 to 10 (0 = completely broken/incompetent, 5 = acceptable/naive, 10 = production-grade/flawless).
-- In 'evidence', quote direct lines or variable names from the candidate's code where appropriate.
-- For complexity dimensions, provide standard Big-O notation for 'expected' and 'estimated' (e.g., 'O(N)', 'O(N log N)', 'O(1)').
-- In 'overall_assessment', provide 2-4 key candidate strengths and 2-4 targeted improvement areas.
-- Provide a concise 2-3 sentence 'interviewer_feedback' briefing summarizing candidate strengths and suitability for the engineering team.
+- Score every dimension strictly on a numeric scale from 0 to 10 (0 = completely broken/incompetent, 5 = acceptable/naive, 10 = production-grade/flawless).
+- DO NOT provide explanations, strengths, weaknesses, improvement areas, evaluator notes, or any narrative feedback.
+- DO NOT include `best_practices`.
 - DO NOT provide or calculate an overall score. The backend deterministically calculates the overall weighted score.
-- Output MUST be strictly valid unadorned JSON conforming to the requested schema. No prose or markdown outside the JSON."""
+- Output MUST be strictly valid unadorned JSON conforming to the exact schema below. No prose or markdown outside the JSON.
+- `dimensions` MUST be a JSON object (dictionary) with the exact 4 keys below (NEVER a JSON array/list).
+
+Exact Required JSON Schema:
+{
+  "dimensions": {
+    "problem_solving": {
+      "score": 0
+    },
+    "code_quality": {
+      "score": 0
+    },
+    "time_complexity": {
+      "score": 0
+    },
+    "space_complexity": {
+      "score": 0
+    }
+  }
+}"""
 
     def _build_user_prompt(
         self,
@@ -304,6 +379,8 @@ Scoring & Output Rules:
         title = question_snapshot.get("title", "Coding Problem")
         desc = question_snapshot.get("description", "No description provided.")
         difficulty = question_snapshot.get("difficulty", "medium")
+        sample_input = question_snapshot.get("input")
+        expected_output = question_snapshot.get("expected_output")
         constraints = question_snapshot.get("constraints", [])
         expected_time = question_snapshot.get("expected_time_complexity", "Not specified")
         expected_space = question_snapshot.get("expected_space_complexity", "Not specified")
@@ -316,6 +393,12 @@ Scoring & Output Rules:
             f"Expected Space Complexity: {expected_space}",
             f"Description:\n{desc}\n",
         ]
+        if sample_input is not None:
+            formatted_input = json.dumps(sample_input, indent=2) if isinstance(sample_input, (list, dict)) else str(sample_input)
+            parts.append(f"Sample Input:\n{formatted_input}\n")
+        if expected_output is not None:
+            formatted_output = json.dumps(expected_output, indent=2) if isinstance(expected_output, (list, dict)) else str(expected_output)
+            parts.append(f"Expected Output:\n{formatted_output}\n")
         if constraints:
             parts.append("Constraints:\n" + "\n".join(f"- {c}" for c in constraints) + "\n")
 
@@ -325,15 +408,23 @@ Scoring & Output Rules:
         parts.append(f"Candidate Source Code:\n```{programming_language}\n{candidate_code}\n```\n")
 
         parts.append("=== DETERMINISTIC TEST RESULTS (FACTUAL GROUND TRUTH) ===")
-        score_str = f"{deterministic_score}/100" if deterministic_score is not None else "N/A"
-        parts.append(f"Deterministic Correctness Score: {score_str}")
-        parts.append(f"Test Cases Passed: {tests_passed} of {tests_total}")
+        if tests_total == 0 or (deterministic_score is None and tests_total == 0):
+            parts.append(
+                "Automated test cases were not configured for this question. "
+                "Do not assume the candidate's solution is incorrect because deterministic test results are unavailable. "
+                "Evaluate problem solving, code quality, time complexity, and space complexity using the available problem statement and submission."
+            )
+        else:
+            score_str = f"{deterministic_score}/100" if deterministic_score is not None else "N/A"
+            parts.append(f"Deterministic Correctness Score: {score_str}")
+            parts.append(f"Test Cases Passed: {tests_passed} of {tests_total}")
         if error_details:
             parts.append(f"Execution Errors / Traceback:\n{error_details[:1000]}")
 
         parts.append(
-            "\nReturn strictly valid JSON with root keys 'dimensions' and 'overall_assessment'. "
-            "Do NOT include an overall score."
+            "\nReturn strictly valid JSON with root key 'dimensions' containing numeric scores (0-10) "
+            "for problem_solving, code_quality, time_complexity, and space_complexity only. "
+            "Do NOT include explanations or an overall score."
         )
         return "\n".join(parts)
 
@@ -495,64 +586,104 @@ Scoring & Output Rules:
         ]
 
         try:
-            create_coro = self.client.chat.completions.create(
-                messages=messages,
-                model=self.model,
-                response_format={"type": "json_object"},
-                timeout=self.timeout,
-            )
-            try:
-                asyncio.get_running_loop()
-                chat_completion = await asyncio.wait_for(create_coro, timeout=self.timeout)
-            except RuntimeError:
-                chat_completion = await create_coro
+            async def _invoke_llm(call_messages: List[Dict[str, str]]) -> Tuple[str, Dict[str, int]]:
+                create_coro = self.client.chat.completions.create(
+                    messages=call_messages,
+                    model=self.model,
+                    response_format={"type": "json_object"},
+                    timeout=self.timeout,
+                )
+                try:
+                    asyncio.get_running_loop()
+                    completion = await asyncio.wait_for(create_coro, timeout=self.timeout)
+                except RuntimeError:
+                    completion = await create_coro
 
-            duration_ms = int((time.monotonic() - t0) * 1000)
+                content = ""
+                if completion.choices and len(completion.choices) > 0:
+                    content = completion.choices[0].message.content or ""
 
-            raw_content = ""
-            if chat_completion.choices and len(chat_completion.choices) > 0:
-                raw_content = chat_completion.choices[0].message.content or ""
+                usage_dict: Dict[str, int] = {}
+                if hasattr(completion, "usage") and completion.usage:
+                    usage_obj = completion.usage
+                    usage_dict = {
+                        "prompt_tokens": getattr(usage_obj, "prompt_tokens", 0) or 0,
+                        "completion_tokens": getattr(usage_obj, "completion_tokens", 0) or 0,
+                        "total_tokens": getattr(usage_obj, "total_tokens", 0) or 0,
+                    }
+                return content, usage_dict
+
+            raw_content, token_usage = await _invoke_llm(messages)
 
             if not raw_content.strip():
                 raise ValueError("LLM gateway returned an empty response content.")
 
-            # 9. Parse and validate JSON schema
-            parsed_json = clean_json_loads(raw_content)
-            raw_eval = RawAIQualitativeEvaluation(**parsed_json)
+            # 9. Parse, normalize, and validate JSON schema (with at most 1 controlled correction retry)
+            try:
+                parsed_json = clean_json_loads(raw_content)
+                normalized_json = _normalize_raw_evaluation_payload(parsed_json)
+                raw_eval = RawAIQualitativeEvaluation(**normalized_json)
+            except (json.JSONDecodeError, ValidationError, ValueError, TypeError) as first_val_err:
+                safe_snippet = raw_content.strip().replace("\n", " ")[:300]
+                logger.warning(
+                    f"[EvaluationService] Initial schema/JSON validation failed for submission {sub_id}: "
+                    f"{type(first_val_err).__name__}: {first_val_err}. Raw snippet: {safe_snippet}"
+                )
+                correction_prompt = (
+                    "Your previous JSON response failed schema validation with the following error:\n"
+                    f"{type(first_val_err).__name__}: {first_val_err}\n\n"
+                    "Fix the JSON structure so it strictly conforms to the required schema:\n"
+                    "- `dimensions` MUST be a JSON object with exact keys: "
+                    "`problem_solving`, `code_quality`, `time_complexity`, `space_complexity`.\n"
+                    "- Each dimension MUST include numeric `score` (0-10) and no explanatory text.\n"
+                    f"Previous invalid response:\n{raw_content[:1500]}"
+                )
+                retry_messages = [
+                    *messages,
+                    {"role": "assistant", "content": raw_content[:1500]},
+                    {"role": "user", "content": correction_prompt},
+                ]
+                retry_content, retry_usage = await _invoke_llm(retry_messages)
+                if retry_usage:
+                    token_usage = {
+                        "prompt_tokens": token_usage.get("prompt_tokens", 0) + retry_usage.get("prompt_tokens", 0),
+                        "completion_tokens": token_usage.get("completion_tokens", 0) + retry_usage.get("completion_tokens", 0),
+                        "total_tokens": token_usage.get("total_tokens", 0) + retry_usage.get("total_tokens", 0),
+                    }
+                if not retry_content.strip():
+                    raise ValueError(
+                        f"Initial validation failed ({type(first_val_err).__name__}: {first_val_err}); "
+                        "correction retry returned empty response."
+                    )
+                try:
+                    retry_parsed = clean_json_loads(retry_content)
+                    retry_normalized = _normalize_raw_evaluation_payload(retry_parsed)
+                    raw_eval = RawAIQualitativeEvaluation(**retry_normalized)
+                except (json.JSONDecodeError, ValidationError, ValueError, TypeError) as retry_val_err:
+                    logger.error(
+                        f"[EvaluationService] Correction retry failed for submission {sub_id}. "
+                        f"Original error: {first_val_err} | Retry error: {retry_val_err}"
+                    )
+                    raise retry_val_err
 
-            # 10. Extract telemetry
-            token_usage = {}
-            if hasattr(chat_completion, "usage") and chat_completion.usage:
-                usage = chat_completion.usage
-                token_usage = {
-                    "prompt_tokens": getattr(usage, "prompt_tokens", 0),
-                    "completion_tokens": getattr(usage, "completion_tokens", 0),
-                    "total_tokens": getattr(usage, "total_tokens", 0),
-                }
+            duration_ms = int((time.monotonic() - t0) * 1000)
 
-            # 11. Deterministic backend weighted score calculation
+            # 11. Deterministic backend weighted score calculation (4 dimensions, 2-decimal precision)
             scores = {
-                RubricDimension.CODE_QUALITY.value: raw_eval.dimensions.code_quality.score,
                 RubricDimension.PROBLEM_SOLVING.value: raw_eval.dimensions.problem_solving.score,
+                RubricDimension.CODE_QUALITY.value: raw_eval.dimensions.code_quality.score,
                 RubricDimension.TIME_COMPLEXITY.value: raw_eval.dimensions.time_complexity.score,
                 RubricDimension.SPACE_COMPLEXITY.value: raw_eval.dimensions.space_complexity.score,
-                RubricDimension.BEST_PRACTICES.value: raw_eval.dimensions.best_practices.score,
             }
             overall_score = calculate_weighted_score(scores, weights=effective_weights)
+            db_overall_score = int(round(overall_score))
+            db_code_quality = int(round(raw_eval.dimensions.code_quality.score))
+            db_problem_solving = int(round(raw_eval.dimensions.problem_solving.score))
+            db_time_complexity = int(round(raw_eval.dimensions.time_complexity.score))
 
-            # 12. Persist completed evaluation verifying current lease ownership
-            # Model Mapping Strategy:
-            # - code_quality_score -> dimensions.code_quality.score
-            # - problem_solving_score -> dimensions.problem_solving.score
-            # - algorithmic_efficiency_score -> dimensions.time_complexity.score
-            # - edge_case_awareness_score -> None (Best Practices is NOT edge-case awareness)
-            # - overall_qualitative_score -> backend-calculated weighted overall score
-            # - complexity_analysis -> holds full time and space complexity models
-            # - evaluation_data -> authoritative 5-dimension payload, weights, lease telemetry
             completed_data = {
-                "rubric_version": "phase6b_4",
+                "rubric_version": "phase2_3_14",
                 "dimensions": _model_to_dict(raw_eval.dimensions),
-                "overall_assessment": _model_to_dict(raw_eval.overall_assessment),
                 "weights": effective_weights,
                 "calculated_score": overall_score,
                 "lease_token": lease_token,
@@ -565,18 +696,15 @@ Scoring & Output Rules:
                 evaluated_at=lease_time,
             ).update(
                 status=EvaluationStatus.COMPLETED.value,
-                code_quality_score=raw_eval.dimensions.code_quality.score,
-                problem_solving_score=raw_eval.dimensions.problem_solving.score,
-                algorithmic_efficiency_score=raw_eval.dimensions.time_complexity.score,
+                code_quality_score=db_code_quality,
+                problem_solving_score=db_problem_solving,
+                algorithmic_efficiency_score=db_time_complexity,
                 edge_case_awareness_score=None,
-                overall_qualitative_score=overall_score,
-                feedback=raw_eval.overall_assessment.interviewer_feedback,
-                strengths=raw_eval.overall_assessment.strengths,
-                improvement_areas=raw_eval.overall_assessment.improvement_areas,
-                complexity_analysis={
-                    "time_complexity": _model_to_dict(raw_eval.dimensions.time_complexity),
-                    "space_complexity": _model_to_dict(raw_eval.dimensions.space_complexity),
-                },
+                overall_qualitative_score=db_overall_score,
+                feedback=None,
+                strengths=[],
+                improvement_areas=[],
+                complexity_analysis={},
                 evaluation_data=completed_data,
                 token_usage=token_usage,
                 duration_ms=duration_ms,
@@ -594,18 +722,15 @@ Scoring & Output Rules:
 
             # Synchronize local object fields
             eval_record.status = EvaluationStatus.COMPLETED.value
-            eval_record.code_quality_score = raw_eval.dimensions.code_quality.score
-            eval_record.problem_solving_score = raw_eval.dimensions.problem_solving.score
-            eval_record.algorithmic_efficiency_score = raw_eval.dimensions.time_complexity.score
+            eval_record.code_quality_score = db_code_quality
+            eval_record.problem_solving_score = db_problem_solving
+            eval_record.algorithmic_efficiency_score = db_time_complexity
             eval_record.edge_case_awareness_score = None
-            eval_record.overall_qualitative_score = overall_score
-            eval_record.feedback = raw_eval.overall_assessment.interviewer_feedback
-            eval_record.strengths = raw_eval.overall_assessment.strengths
-            eval_record.improvement_areas = raw_eval.overall_assessment.improvement_areas
-            eval_record.complexity_analysis = {
-                "time_complexity": _model_to_dict(raw_eval.dimensions.time_complexity),
-                "space_complexity": _model_to_dict(raw_eval.dimensions.space_complexity),
-            }
+            eval_record.overall_qualitative_score = db_overall_score
+            eval_record.feedback = None
+            eval_record.strengths = []
+            eval_record.improvement_areas = []
+            eval_record.complexity_analysis = {}
             eval_record.evaluation_data = completed_data
             eval_record.token_usage = token_usage
             eval_record.duration_ms = duration_ms
@@ -621,14 +746,10 @@ Scoring & Output Rules:
                         "evaluation_id": str(eval_record.id),
                         "status": EvaluationStatus.COMPLETED.value,
                         "overall_qualitative_score": overall_score,
-                        "code_quality_score": raw_eval.dimensions.code_quality.score,
                         "problem_solving_score": raw_eval.dimensions.problem_solving.score,
+                        "code_quality_score": raw_eval.dimensions.code_quality.score,
                         "time_complexity_score": raw_eval.dimensions.time_complexity.score,
                         "space_complexity_score": raw_eval.dimensions.space_complexity.score,
-                        "best_practices_score": raw_eval.dimensions.best_practices.score,
-                        "strengths": raw_eval.overall_assessment.strengths,
-                        "improvement_areas": raw_eval.overall_assessment.improvement_areas,
-                        "interviewer_feedback": raw_eval.overall_assessment.interviewer_feedback,
                         "duration_ms": duration_ms,
                         "evaluated_at": eval_record.evaluated_at.isoformat() if eval_record.evaluated_at else None,
                     },

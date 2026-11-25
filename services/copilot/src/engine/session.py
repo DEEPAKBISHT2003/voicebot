@@ -2854,6 +2854,22 @@ Or when no complete Q/A exists:
         async with self._finalization_lock:
             # 1. Idempotency Check: If already finalized in-memory, return cached final_report immediately
             if self.final_report and getattr(self, "is_finalized", False):
+                # Dynamically refresh technical coding if evaluation was previously pending
+                try:
+                    from services.copilot.src.technical_coding.report_service import TechnicalCodingReportService
+                    refreshed_report, updated = await TechnicalCodingReportService.refresh_report_technical_coding(
+                        self.session_id, self.final_report
+                    )
+                    if updated:
+                        self.final_report = refreshed_report
+                        await self.repo.save_session(self.session_id, {
+                            "transcript": self.transcript,
+                            "final_report": self.final_report,
+                            "confirmed_qa_pairs": self.confirmed_qa_pairs,
+                            "is_finalized": True
+                        })
+                except Exception as sync_err:
+                    logger.debug(f"[Finalize] Notice refreshing cached technical coding: {sync_err}")
                 logger.info(f"[Finalize] Returning cached final_report for session {self.session_id}")
                 return self.final_report
 
@@ -3072,6 +3088,25 @@ Or when no complete Q/A exists:
                 "intelligence": self.intelligence,
                 "assistance": self.assistance
             }
+
+            # 7b. Conclude active Technical Coding Round & Integrate into Final Report (Phase 2.3.1 / 2.3.13)
+            try:
+                from services.copilot.src.technical_coding.question_service import TechnicalQuestionService
+                await TechnicalQuestionService.finalize_active_round_for_copilot_session(self.session_id)
+            except Exception as tc_fin_err:
+                logger.warning(f"[Finalize] Could not finalize active technical coding round for session {self.session_id}: {tc_fin_err}")
+
+            try:
+                from services.copilot.src.technical_coding.report_service import TechnicalCodingReportService
+                tc_report = await TechnicalCodingReportService.aggregate_technical_coding_report(self.session_id)
+                final_report_data["technical_coding"] = tc_report
+                if tc_report:
+                    logger.info(f"[Finalize] Integrated technical coding assessment into final report for session {self.session_id}")
+                else:
+                    logger.debug(f"[Finalize] No technical coding session found for session {self.session_id}")
+            except Exception as tc_err:
+                logger.error(f"[Finalize] Failed to aggregate technical coding report for session {self.session_id}: {tc_err}")
+                final_report_data["technical_coding"] = None
 
             # 8. Persist to PostgreSQL and Disk Cache
             try:

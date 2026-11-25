@@ -469,6 +469,88 @@ class TestInterviewerEvaluationAPIs:
 
         run_async(_test())
 
+    def test_10b_session_evaluations_summary_preserves_two_decimal_calculated_score_and_legacy_fallback(self):
+        """Phase 2.3.14.1: Uses evaluation_data['calculated_score'] with 2-decimal precision, falls back for legacy records, and excludes pending/failed."""
+        async def _test():
+            user = make_test_user()
+            parent = make_test_parent_session(user_id=user.id, email=user.email)
+            tech_sess = MagicMock(id=uuid.uuid4())
+
+            sub1_id = uuid.uuid4()
+            sub2_id = uuid.uuid4()
+            sub3_id = uuid.uuid4()
+            sub4_id = uuid.uuid4()
+
+            mock_subs = [
+                {"id": sub1_id, "submission_number": 1, "status": "GRADED", "deterministic_score": 100},
+                {"id": sub2_id, "submission_number": 2, "status": "GRADED", "deterministic_score": 80},
+                {"id": sub3_id, "submission_number": 3, "status": "GRADED", "deterministic_score": 60},
+                {"id": sub4_id, "submission_number": 4, "status": "ERROR", "deterministic_score": None},
+            ]
+
+            mock_evals = [
+                {
+                    "submission_id": sub1_id,
+                    "status": "COMPLETED",
+                    "overall_qualitative_score": 9,
+                    "evaluation_data": {"calculated_score": 8.55},
+                    "evaluated_at": datetime.now(timezone.utc),
+                },
+                {
+                    "submission_id": sub2_id,
+                    "status": "COMPLETED",
+                    "overall_qualitative_score": 7,  # legacy record without calculated_score
+                    "evaluation_data": {},
+                    "evaluated_at": datetime.now(timezone.utc),
+                },
+                {
+                    "submission_id": sub3_id,
+                    "status": "PENDING",
+                    "overall_qualitative_score": None,
+                    "evaluation_data": {},
+                    "evaluated_at": None,
+                },
+                {
+                    "submission_id": sub4_id,
+                    "status": "FAILED",
+                    "overall_qualitative_score": None,
+                    "evaluation_data": {},
+                    "evaluated_at": None,
+                },
+            ]
+
+            with patch.object(CopilotSessionModel, "get_or_none", AsyncMock(return_value=parent)), \
+                 patch.object(TechnicalCodingSessionModel, "get_or_none", AsyncMock(return_value=tech_sess)), \
+                 patch.object(TechnicalCodingSubmissionModel, "filter") as mock_sub_filter, \
+                 patch.object(TechnicalCodingEvaluationModel, "filter") as mock_eval_filter:
+
+                mock_sub_qs = MagicMock()
+                mock_sub_qs.order_by = MagicMock(return_value=mock_sub_qs)
+                mock_sub_qs.values = AsyncMock(return_value=mock_subs)
+                mock_sub_filter.return_value = mock_sub_qs
+
+                mock_eval_qs = MagicMock()
+                mock_eval_qs.values = AsyncMock(return_value=mock_evals)
+                mock_eval_filter.return_value = mock_eval_qs
+
+                summary = await get_session_evaluations_summary(
+                    session_id=str(parent.session_id),
+                    question_id=None,
+                    current_user=user,
+                )
+
+                assert summary.completed_evaluations == 2
+                assert summary.pending_evaluations == 1
+                assert summary.failed_evaluations == 1
+                assert summary.submissions[0].overall_qualitative_score == 8.55
+                assert summary.submissions[1].overall_qualitative_score == 7.0
+                assert summary.submissions[2].overall_qualitative_score is None
+                assert summary.submissions[3].overall_qualitative_score is None
+                # (8.55 + 7.0) / 2 = 7.775 -> rounded to 2 decimal places: 7.78
+                assert summary.average_qualitative_score == 7.78
+
+        run_async(_test())
+
 
 # =============================================================================
 # Test Suite: Sub-Phase 6B.4.5 WebSocket Real-Time Evaluation Delivery

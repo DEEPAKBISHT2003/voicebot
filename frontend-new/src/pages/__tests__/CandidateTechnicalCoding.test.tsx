@@ -8,6 +8,7 @@ vi.mock('../../api/copilot', () => ({
   validateCandidateToken: vi.fn(),
   bootstrapCandidateWorkspace: vi.fn(),
   executeCandidateCode: vi.fn(),
+  submitCandidateCode: vi.fn(),
   getCandidateTechnicalCodingWebSocketUrl: vi.fn(() => 'ws://localhost:8000/api/copilot/technical-coding/candidate/ws'),
   getCandidatePublishedQuestion: vi.fn(),
 }));
@@ -598,7 +599,7 @@ describe('CandidateTechnicalCoding Component', () => {
     });
   });
 
-  it('17. Submit button remains strictly disabled with explanatory tooltip', async () => {
+  it('17. Submit button is enabled and opens confirmation dialog', async () => {
     window.location.hash = '#token=test-submit-disabled-token';
 
     vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
@@ -611,7 +612,7 @@ describe('CandidateTechnicalCoding Component', () => {
         id: 'q-uuid-sub',
         question_number: 1,
         title: 'Submit Check',
-        description: 'Testing disabled submit.',
+        description: 'Testing enabled submit.',
         difficulty: 'hard',
       },
     });
@@ -624,12 +625,16 @@ describe('CandidateTechnicalCoding Component', () => {
 
     await waitFor(() => {
       const submitBtn = screen.getByTestId('submit-code-btn');
-      expect(submitBtn).toBeDisabled();
-      expect(submitBtn).toHaveAttribute('title', 'Available in a later phase.');
+      expect(submitBtn).not.toBeDisabled();
+      expect(submitBtn).toHaveAttribute('title', 'Submit final code for evaluation');
+    });
 
-      // Clicking should do nothing
-      fireEvent.click(submitBtn);
-      expect(copilotApi.executeCandidateCode).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument();
+      expect(screen.getByTestId('submit-confirm-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('submit-cancel-btn')).toBeInTheDocument();
     });
   });
 
@@ -821,7 +826,7 @@ describe('CandidateTechnicalCoding Component', () => {
         expect(screen.getByTestId('problem-title')).toHaveTextContent('LRU Cache Implementation');
         expect(screen.queryByTestId('problem-difficulty')).not.toBeInTheDocument();
         expect(screen.getByTestId('problem-description')).toHaveTextContent('Least Recently Used');
-        expect(screen.queryByTestId('problem-examples')).not.toBeInTheDocument();
+        expect(screen.getByTestId('problem-examples')).toBeInTheDocument();
       });
     } finally {
       globalThis.WebSocket = OriginalWebSocket;
@@ -963,6 +968,1325 @@ describe('CandidateTechnicalCoding Component', () => {
       expect(screen.getByTestId('monaco-editor-textarea')).toHaveValue(
         '# Write your Python solution below\n# Available: Python 3\n\n'
       );
+    });
+  });
+
+  it('25. Confirmation dialog cancel button closes modal without submitting', async () => {
+    window.location.hash = '#token=test-cancel-sub-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-cancel-sub',
+      candidate_name: 'Ada Lovelace',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-cancel-sub',
+        question_number: 1,
+        title: 'Cancel Submit Test',
+        description: 'Test cancelling submission modal.',
+        difficulty: 'easy',
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-cancel-sub-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Click submit to open modal
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument();
+    });
+
+    // Click cancel
+    fireEvent.click(screen.getByTestId('submit-cancel-btn'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('submit-confirm-modal')).not.toBeInTheDocument();
+      expect(copilotApi.submitCandidateCode).not.toHaveBeenCalled();
+    });
+  });
+
+  it('26. Correct source code, language, and question ID are submitted on confirm', async () => {
+    window.location.hash = '#token=test-submit-confirm-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-confirm',
+      candidate_name: 'Barbara Liskov',
+      languages: ['python', 'javascript'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-confirm-sub-123',
+        question_number: 1,
+        title: 'Submit Payload Verification',
+        description: 'Verify the submission payload structure.',
+        difficulty: 'medium',
+        starter_code: { python: 'def solve(): pass' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValue({
+      submission_id: 'sub-res-uuid-1',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      language: 'python',
+      submitted_at: new Date().toISOString(),
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      qualitative_eval_id: 'eval-res-uuid-1',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-submit-confirm-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('monaco-editor-textarea')).toHaveValue('def solve(): pass');
+    });
+
+    // Edit code
+    fireEvent.change(screen.getByTestId('monaco-editor-textarea'), {
+      target: { value: 'def solve(): return 42' },
+    });
+
+    // Click submit
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument();
+    });
+
+    // Confirm submission
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+      const callArg = vi.mocked(copilotApi.submitCandidateCode).mock.calls[0][0];
+      expect(callArg.token).toBe('test-submit-confirm-token');
+      expect(callArg.question_id).toBe('q-confirm-sub-123');
+      expect(callArg.language).toBe('python');
+      expect(callArg.source_code).toBe('def solve(): return 42');
+      expect(callArg.idempotency_key).toMatch(/^sub_\d+_[a-z0-9]+$/);
+    });
+  });
+
+  it('27. Loading state prevents duplicate clicks while submission is in-flight', async () => {
+    window.location.hash = '#token=test-inflight-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-inflight',
+      candidate_name: 'Donald Knuth',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-inflight',
+        question_number: 1,
+        title: 'In-Flight State Test',
+        description: 'Test loading state behavior.',
+        difficulty: 'easy',
+        starter_code: { python: 'code = 1' },
+      },
+    });
+
+    let resolveSubmission: (val: any) => void = () => {};
+    const submissionPromise = new Promise((resolve) => {
+      resolveSubmission = resolve;
+    });
+    vi.mocked(copilotApi.submitCandidateCode).mockReturnValue(submissionPromise as any);
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-inflight-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Open and confirm
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    // Modal closes, button becomes disabled / in loading state
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+      expect(screen.getByTestId('submit-code-btn')).toHaveTextContent('Submitting...');
+      expect(screen.getByTestId('submission-loading-state')).toBeInTheDocument();
+    });
+
+    // Attempt extra click
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+
+    // Resolve submission
+    act(() => {
+      resolveSubmission({
+        submission_id: 'sub-done-1',
+        submission_number: 1,
+        status: 'SUBMITTED',
+        language: 'python',
+        submitted_at: new Date().toISOString(),
+        grading_status: null,
+        deterministic_score: null,
+        tests_passed: 0,
+        tests_total: 0,
+        test_results: [],
+        qualitative_eval_id: 'eval-done-1',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
+      expect(screen.queryByTestId('submission-loading-state')).not.toBeInTheDocument();
+    });
+  });
+
+  it('28. Successful submission with deterministic score displays score, status, and test results (Scenario A)', async () => {
+    window.location.hash = '#token=test-scenario-a-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-scenario-a',
+      candidate_name: 'Grace Hopper',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-scenario-a',
+        question_number: 1,
+        title: 'Automated Graded Question',
+        description: 'Contains automated test cases.',
+        difficulty: 'medium',
+        starter_code: { python: 'def add(a, b): return a + b' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValue({
+      submission_id: 'sub-graded-123',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      language: 'python',
+      submitted_at: '2026-11-23T12:00:00Z',
+      grading_status: 'PASSED',
+      deterministic_score: 100,
+      tests_passed: 3,
+      tests_total: 3,
+      test_results: [
+        { test_number: 1, is_hidden: false, passed: true, status: 'PASSED' },
+        { test_number: 2, is_hidden: false, passed: true, status: 'PASSED' },
+        { test_number: 3, is_hidden: true, passed: true, status: 'PASSED' },
+      ],
+      qualitative_eval_id: 'eval-graded-123',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-scenario-a-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-graded-container')).toBeInTheDocument();
+      expect(screen.getByTestId('submission-score-badge')).toHaveTextContent('100%');
+      expect(screen.getByTestId('submission-status-badge')).toHaveTextContent('PASSED');
+      expect(screen.getByText('Tests Passed: 3 / 3')).toBeInTheDocument();
+      expect(screen.getByText('Visible Test #1')).toBeInTheDocument();
+      expect(screen.getByText('Visible Test #2')).toBeInTheDocument();
+      expect(screen.getByText('Hidden Test #3')).toBeInTheDocument();
+    });
+  });
+
+  it('29. Successful submission with deterministic_score = null displays "Qualitative Review" and notice (Scenario B)', async () => {
+    window.location.hash = '#token=test-scenario-b-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-scenario-b',
+      candidate_name: 'Margaret Hamilton',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-scenario-b',
+        question_number: 1,
+        title: 'Sample-Only Question',
+        description: 'New 4-field format without automated test cases.',
+        input: 'arr = [1, 2, 3]',
+        expected_output: '6',
+        starter_code: { python: 'def solve(): pass' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValue({
+      submission_id: 'sub-sample-only-456',
+      submission_number: 2,
+      status: 'SUBMITTED',
+      language: 'python',
+      submitted_at: '2026-11-23T12:05:00Z',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      qualitative_eval_id: 'eval-sample-only-456',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-scenario-b-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      // Must render sample-only container and Qualitative Review badge
+      expect(screen.getByTestId('submission-sample-only-container')).toBeInTheDocument();
+      expect(screen.getByTestId('submission-status-badge')).toHaveTextContent('Qualitative Review');
+      expect(screen.getByTestId('submission-manual-notice')).toBeInTheDocument();
+      // Must NOT render 0% or FAILED
+      expect(screen.queryByTestId('submission-score-badge')).not.toBeInTheDocument();
+      expect(screen.queryByText(/0%/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/FAILED/i)).not.toBeInTheDocument();
+    });
+  });
+
+  it('30. Failed submission displays error message and allows retry (Scenario C)', async () => {
+    window.location.hash = '#token=test-fail-retry-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-fail-retry',
+      candidate_name: 'Edsger Dijkstra',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-fail-retry',
+        question_number: 1,
+        title: 'Error Handling Question',
+        description: 'Test failure handling during submission.',
+        starter_code: { python: 'x = 1' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockRejectedValueOnce({
+      response: {
+        status: 500,
+        data: { detail: 'Temporary internal database error. Please retry.' },
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-fail-retry-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // 1st attempt -> Fails
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-error-container')).toBeInTheDocument();
+      expect(screen.getByTestId('submission-error-message')).toHaveTextContent(
+        'Temporary internal database error. Please retry.'
+      );
+    });
+
+    // Now mock success for retry
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-retry-success',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      language: 'python',
+      submitted_at: '2026-11-23T12:10:00Z',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      qualitative_eval_id: 'eval-retry-success',
+    });
+
+    // Retry submit
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('submission-error-container')).not.toBeInTheDocument();
+      expect(screen.getByTestId('submission-sample-only-container')).toBeInTheDocument();
+      expect(screen.getByTestId('submission-status-badge')).toHaveTextContent('Qualitative Review');
+    });
+  });
+
+  it('31. Duplicate submission is handled cleanly without error (Scenario D)', async () => {
+    window.location.hash = '#token=test-duplicate-sub-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-dup-sub',
+      candidate_name: 'Niklaus Wirth',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-dup-sub',
+        question_number: 1,
+        title: 'Idempotency Question',
+        description: 'Verify duplicate submission handling.',
+        starter_code: { python: 'print(1)' },
+      },
+    });
+
+    // Backend returns the existing submission record on idempotent retry
+    const existingSubmissionResponse = {
+      submission_id: 'sub-idempotent-repeat',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      language: 'python',
+      submitted_at: '2026-11-23T12:00:00Z',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      qualitative_eval_id: 'eval-idempotent-repeat',
+    };
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValue(existingSubmissionResponse);
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-duplicate-sub-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-sample-only-container')).toBeInTheDocument();
+      expect(screen.getByText('Submission #1 Received')).toBeInTheDocument();
+      expect(screen.queryByTestId('submission-error-container')).not.toBeInTheDocument();
+    });
+  });
+
+  it('32. Legacy question with only examples and constraints renders both seamlessly', async () => {
+    window.location.hash = '#token=test-legacy-ex-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-legacy-render',
+      candidate_name: 'Linus Torvalds',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-legacy-ex-1',
+        question_number: 1,
+        title: 'Two Sum Classic',
+        description: 'Find two numbers that add up to target.',
+        difficulty: 'easy',
+        examples: [
+          { input: 'nums = [2,7,11,15], target = 9', output: '[0,1]', explanation: 'nums[0] + nums[1] == 9' },
+          { input: 'nums = [3,2,4], target = 6', output: '[1,2]' },
+        ],
+        constraints: ['2 <= nums.length <= 10^4', '-10^9 <= nums[i] <= 10^9'],
+        starter_code: { python: 'def twoSum(nums, target): pass' },
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-legacy-ex-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('problem-title')).toHaveTextContent('Two Sum Classic');
+      expect(screen.getByTestId('problem-examples')).toBeInTheDocument();
+      expect(screen.getByTestId('problem-constraints')).toBeInTheDocument();
+      expect(screen.getByText('nums = [2,7,11,15], target = 9')).toBeInTheDocument();
+      expect(screen.getByText('[0,1]')).toBeInTheDocument();
+      expect(screen.getByText('nums[0] + nums[1] == 9')).toBeInTheDocument();
+      expect(screen.getByText('2 <= nums.length <= 10^4')).toBeInTheDocument();
+      expect(screen.getByText('-10^9 <= nums[i] <= 10^9')).toBeInTheDocument();
+    });
+  });
+
+  it('33. New-format question with object/array input and expected_output formats JSON safely', async () => {
+    window.location.hash = '#token=test-json-safe-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-json-safe',
+      candidate_name: 'Leslie Lamport',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-json-safe-1',
+        question_number: 1,
+        title: 'Complex Objects IO Format',
+        description: 'Input and output are nested JSON objects rather than strings.',
+        input: { root: { val: 1, left: { val: 2 }, right: { val: 3 } } } as any,
+        expected_output: [{ depth: 1, count: 1 }, { depth: 2, count: 2 }] as any,
+        starter_code: {},
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-json-safe-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('problem-title')).toHaveTextContent('Complex Objects IO Format');
+      expect(screen.getByTestId('problem-io-format')).toBeInTheDocument();
+      expect(screen.getByTestId('problem-input')).toBeInTheDocument();
+      expect(screen.getByTestId('problem-expected-output')).toBeInTheDocument();
+      expect(screen.getByTestId('problem-input').textContent).toContain('"val": 1');
+      expect(screen.getByTestId('problem-expected-output').textContent).toContain('"depth": 1');
+    });
+  });
+
+  it('34. Network failure retry reuses original idempotency key for the same logical submission', async () => {
+    window.location.hash = '#token=test-idemp-retry-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-idemp-retry',
+      candidate_name: 'John Backus',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-idemp-retry',
+        question_number: 1,
+        title: 'Idempotency Retry Test',
+        description: 'Verify key reuse across retry of lost response.',
+        starter_code: { python: 'def compute(): return 100' },
+      },
+    });
+
+    // 1st attempt: Network error (response lost)
+    vi.mocked(copilotApi.submitCandidateCode).mockRejectedValueOnce(new Error('Network error'));
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-idemp-retry-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Submit attempt 1
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-error-container')).toBeInTheDocument();
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+    });
+
+    const firstKey = vi.mocked(copilotApi.submitCandidateCode).mock.calls[0][0].idempotency_key;
+    expect(firstKey).toBeDefined();
+
+    // 2nd attempt: Successful replay response
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-idemp-recovered',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    // Retry submit for the same code without editing
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('submission-sample-only-container')).toBeInTheDocument();
+    });
+
+    const secondKey = vi.mocked(copilotApi.submitCandidateCode).mock.calls[1][0].idempotency_key;
+    // CRITICAL IDEMPOTENCY REQUIREMENT: Must reuse identical idempotency key!
+    expect(secondKey).toBe(firstKey);
+  });
+
+  it('35. Modifying code after a failed submission generates a fresh idempotency key', async () => {
+    window.location.hash = '#token=test-idemp-new-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-idemp-new',
+      candidate_name: 'Grace Hopper',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-idemp-new',
+        question_number: 1,
+        title: 'New Submission Key Test',
+        description: 'Verify fresh key when candidate modifies code.',
+        starter_code: { python: 'code = 1' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockRejectedValueOnce(new Error('First attempt failed'));
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-idemp-new-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Submit attempt 1
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-error-container')).toBeInTheDocument();
+    });
+
+    const firstKey = vi.mocked(copilotApi.submitCandidateCode).mock.calls[0][0].idempotency_key;
+
+    // Candidate modifies code in editor
+    fireEvent.change(screen.getByTestId('monaco-editor-textarea'), {
+      target: { value: 'code = 2 # modified solution' },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-new-code',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:05:00Z',
+    });
+
+    // Submit attempt 2 with modified code
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('submission-sample-only-container')).toBeInTheDocument();
+    });
+
+    const secondKey = vi.mocked(copilotApi.submitCandidateCode).mock.calls[1][0].idempotency_key;
+    // Must generate a NEW key because candidate intentionally changed code
+    expect(secondKey).not.toBe(firstKey);
+  });
+
+  it('36. Reopening confirmation modal after successful submission without code changes prevents accidental duplicate submission', async () => {
+    window.location.hash = '#token=test-no-resub-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-no-resub',
+      candidate_name: 'Donald Knuth',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-no-resub',
+        question_number: 1,
+        title: 'No Accidental Resubmission',
+        description: 'Ensure already submitted code cannot be accidentally resubmitted.',
+        starter_code: { python: 'print("done")' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-completed-1',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-no-resub-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Initial submission
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-sample-only-container')).toBeInTheDocument();
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+    });
+
+    // Reopen modal without editing code
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument();
+      expect(screen.getByTestId('submit-already-submitted-notice')).toBeInTheDocument();
+      expect(screen.getByText('View Submission')).toBeInTheDocument();
+    });
+
+    // Interacting with the modal (clicking View Submission)
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('submit-confirm-modal')).not.toBeInTheDocument();
+      // MUST NOT call submitCandidateCode again!
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('37. Submission response containing sanitized compilation/runtime error_message renders in console panel', async () => {
+    window.location.hash = '#token=test-error-msg-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-err-msg',
+      candidate_name: 'Alan Turing',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-err-msg',
+        question_number: 1,
+        title: 'Grading Error Message Test',
+        description: 'Test rendering of sanitized backend error message.',
+        starter_code: { python: 'syntax error here' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-syntax-err',
+      submission_number: 1,
+      status: 'GRADED',
+      grading_status: 'FAILED',
+      deterministic_score: 0,
+      tests_passed: 0,
+      tests_total: 2,
+      test_results: [
+        { test_number: 1, is_hidden: false, passed: false, status: 'FAILED' },
+        { test_number: 2, is_hidden: true, passed: false, status: 'FAILED' },
+      ],
+      error_message: 'SyntaxError: invalid syntax on line 1',
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-error-msg-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-graded-container')).toBeInTheDocument();
+      expect(screen.getByTestId('submission-status-badge')).toHaveTextContent('FAILED');
+      expect(screen.getByTestId('submission-graded-error-message')).toBeInTheDocument();
+      expect(screen.getByTestId('submission-graded-error-message')).toHaveTextContent(
+        'SyntaxError: invalid syntax on line 1'
+      );
+    });
+  });
+
+  it('38. Pending key persists in sessionStorage during submission and survives unmount/remount', async () => {
+    window.location.hash = '#token=test-storage-persist-token';
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-storage-persist',
+      candidate_name: 'Barbara Liskov',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-storage-persist',
+        question_number: 1,
+        title: 'Storage Persistence Test',
+        description: 'Verify storage persistence across mounts.',
+        starter_code: { python: 'def persist(): pass' },
+      },
+    });
+
+    const subPromise = new Promise(() => {});
+    vi.mocked(copilotApi.submitCandidateCode).mockReturnValue(subPromise as any);
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-storage-persist-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Initiate submission
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    // Check sessionStorage contains pending submission data
+    const rawStorage = sessionStorage.getItem('candidate_pending_submission');
+    expect(rawStorage).not.toBeNull();
+    const stored = JSON.parse(rawStorage!);
+    expect(stored.questionId).toBe('q-storage-persist');
+    expect(stored.language).toBe('python');
+    expect(stored.sourceCode).toBe('def persist(): pass');
+    expect(stored.key).toMatch(/^sub_\d+_[a-z0-9]+$/);
+
+    // Unmount component (simulating page reload/navigation)
+    unmount();
+
+    // Storage still retains the pending key
+    const rawStorageAfterUnmount = sessionStorage.getItem('candidate_pending_submission');
+    expect(rawStorageAfterUnmount).toBe(rawStorage);
+  });
+
+  it('39. Remounted component with same question, language, and code reuses restored idempotency key', async () => {
+    window.location.hash = '#token=test-storage-reuse-token';
+
+    const existingKey = 'sub_persisted_test_key_999';
+    sessionStorage.setItem(
+      'candidate_pending_submission',
+      JSON.stringify({
+        key: existingKey,
+        questionId: 'q-storage-reuse',
+        language: 'python',
+        sourceCode: 'def compute(): return 42',
+      })
+    );
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-storage-reuse',
+      candidate_name: 'Grace Hopper',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-storage-reuse',
+        question_number: 1,
+        title: 'Storage Reuse Test',
+        description: 'Verify restored key is reused.',
+        starter_code: { python: 'def compute(): return 42' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-reuse-success',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-storage-reuse-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Submit matching code
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+      const callArg = vi.mocked(copilotApi.submitCandidateCode).mock.calls[0][0];
+      // CRITICAL: Reuses restored key from sessionStorage
+      expect(callArg.idempotency_key).toBe(existingKey);
+    });
+  });
+
+  it('40. Changed source code after reload generates a new key and clears old pending storage', async () => {
+    window.location.hash = '#token=test-changed-code-token';
+
+    const oldKey = 'sub_old_key_111';
+    sessionStorage.setItem(
+      'candidate_pending_submission',
+      JSON.stringify({
+        key: oldKey,
+        questionId: 'q-changed-code',
+        language: 'python',
+        sourceCode: 'def solve(): return 1',
+      })
+    );
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-changed-code',
+      candidate_name: 'Edsger Dijkstra',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-changed-code',
+        question_number: 1,
+        title: 'Changed Code Test',
+        description: 'Code modification invalidates pending key.',
+        starter_code: { python: 'def solve(): return 1' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-new-code-success',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-changed-code-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('monaco-editor-textarea')).toHaveValue('def solve(): return 1');
+    });
+
+    // Candidate edits code
+    fireEvent.change(screen.getByTestId('monaco-editor-textarea'), {
+      target: { value: 'def solve(): return 2 # modified' },
+    });
+
+    // Storage should be cleared immediately upon editing
+    expect(sessionStorage.getItem('candidate_pending_submission')).toBeNull();
+
+    // Submit new code
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+      const callArg = vi.mocked(copilotApi.submitCandidateCode).mock.calls[0][0];
+      // A fresh key is generated!
+      expect(callArg.idempotency_key).not.toBe(oldKey);
+      expect(callArg.idempotency_key).toMatch(/^sub_\d+_[a-z0-9]+$/);
+    });
+  });
+
+  it('41. Changed question after reload generates a new key', async () => {
+    window.location.hash = '#token=test-changed-q-token';
+
+    const oldKey = 'sub_old_q_key_222';
+    sessionStorage.setItem(
+      'candidate_pending_submission',
+      JSON.stringify({
+        key: oldKey,
+        questionId: 'different-old-q-id',
+        language: 'python',
+        sourceCode: 'def solve(): return 42',
+      })
+    );
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-changed-q',
+      candidate_name: 'Claude Shannon',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'new-active-q-id',
+        question_number: 2,
+        title: 'New Active Question',
+        description: 'New question published.',
+        starter_code: { python: 'def solve(): return 42' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-new-q-success',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-changed-q-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+      const callArg = vi.mocked(copilotApi.submitCandidateCode).mock.calls[0][0];
+      // Old key for different question must NOT be reused
+      expect(callArg.idempotency_key).not.toBe(oldKey);
+    });
+  });
+
+  it('42. Changed language after reload generates a new key', async () => {
+    window.location.hash = '#token=test-changed-lang-token';
+
+    const oldKey = 'sub_old_lang_key_333';
+    sessionStorage.setItem(
+      'candidate_pending_submission',
+      JSON.stringify({
+        key: oldKey,
+        questionId: 'q-lang-switch',
+        language: 'python',
+        sourceCode: 'print(1)',
+      })
+    );
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-changed-lang',
+      candidate_name: 'Ada Lovelace',
+      languages: ['python', 'javascript'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-lang-switch',
+        question_number: 1,
+        title: 'Language Switch Test',
+        description: 'Language switch generates new key.',
+        starter_code: { python: 'print(1)', javascript: 'console.log(1)' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-js-success',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-changed-lang-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('lang-select-javascript')).toBeInTheDocument();
+    });
+
+    // Switch to JavaScript
+    fireEvent.click(screen.getByTestId('lang-select-javascript'));
+
+    // Submit JavaScript code
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+      const callArg = vi.mocked(copilotApi.submitCandidateCode).mock.calls[0][0];
+      expect(callArg.language).toBe('javascript');
+      expect(callArg.idempotency_key).not.toBe(oldKey);
+    });
+  });
+
+  it('43. Confirmed successful submission clears pending submission from sessionStorage', async () => {
+    window.location.hash = '#token=test-clear-storage-token';
+
+    sessionStorage.setItem(
+      'candidate_pending_submission',
+      JSON.stringify({
+        key: 'sub-active-key-444',
+        questionId: 'q-clear-storage',
+        language: 'python',
+        sourceCode: 'def run(): return True',
+      })
+    );
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-clear-storage',
+      candidate_name: 'Linus Torvalds',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-clear-storage',
+        question_number: 1,
+        title: 'Clear Storage Test',
+        description: 'Verify storage cleared on success.',
+        starter_code: { python: 'def run(): return True' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-clear-success',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-clear-storage-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-sample-only-container')).toBeInTheDocument();
+      // Storage must be cleared after success!
+      expect(sessionStorage.getItem('candidate_pending_submission')).toBeNull();
+    });
+  });
+
+  it('44. Corrupted or malformed sessionStorage does not crash candidate component', async () => {
+    window.location.hash = '#token=test-corrupt-storage-token';
+
+    // Seed invalid JSON syntax and missing fields
+    sessionStorage.setItem('candidate_pending_submission', '{{corrupted-json:::');
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-corrupt-storage',
+      candidate_name: 'Ken Thompson',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-corrupt-storage',
+        question_number: 1,
+        title: 'Defensive Storage Test',
+        description: 'Component must not crash on malformed storage.',
+        starter_code: { python: 'x = 1' },
+      },
+    });
+
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-defensive-success',
+      submission_number: 1,
+      status: 'SUBMITTED',
+      grading_status: null,
+      deterministic_score: null,
+      tests_passed: 0,
+      tests_total: 0,
+      test_results: [],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-corrupt-storage-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    // Component mounts normally without error
+    await waitFor(() => {
+      expect(screen.getByTestId('problem-title')).toHaveTextContent('Defensive Storage Test');
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Submitting succeeds with a freshly generated key
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('submission-sample-only-container')).toBeInTheDocument();
+    });
+  });
+
+  it('45. Lost-response retry after page reload returns original submission record and clears storage', async () => {
+    window.location.hash = '#token=test-lost-resp-reload-token';
+
+    const lostAttemptKey = 'sub_lost_resp_555';
+    // Persist pending submission as if response was lost right before page reload
+    sessionStorage.setItem(
+      'candidate_pending_submission',
+      JSON.stringify({
+        key: lostAttemptKey,
+        questionId: 'q-lost-resp',
+        language: 'python',
+        sourceCode: 'def solve(): return 100',
+      })
+    );
+
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'test-session-lost-resp',
+      candidate_name: 'Margaret Hamilton',
+      languages: ['python'],
+      duration_minutes: 45,
+      question: {
+        id: 'q-lost-resp',
+        question_number: 1,
+        title: 'Lost Response Reload Test',
+        description: 'Verify retry returns original submission.',
+        starter_code: { python: 'def solve(): return 100' },
+      },
+    });
+
+    // Backend returns the original graded record on idempotent replay
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-original-replay-record',
+      submission_number: 1,
+      status: 'GRADED',
+      grading_status: 'PASSED',
+      deterministic_score: 100,
+      tests_passed: 2,
+      tests_total: 2,
+      test_results: [
+        { test_number: 1, is_hidden: false, passed: true, status: 'PASSED' },
+        { test_number: 2, is_hidden: true, passed: true, status: 'PASSED' },
+      ],
+      submitted_at: '2026-11-23T12:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=test-lost-resp-reload-token']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    });
+
+    // Candidate retries submit after reload
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+      const callArg = vi.mocked(copilotApi.submitCandidateCode).mock.calls[0][0];
+      expect(callArg.idempotency_key).toBe(lostAttemptKey);
+      expect(screen.getByTestId('submission-graded-container')).toBeInTheDocument();
+      expect(screen.getByTestId('submission-score-badge')).toHaveTextContent('100%');
+      expect(screen.getByTestId('submission-status-badge')).toHaveTextContent('PASSED');
+      expect(sessionStorage.getItem('candidate_pending_submission')).toBeNull();
     });
   });
 });

@@ -253,6 +253,67 @@ export const executeCandidateCode = async (
   return res.data;
 };
 
+export interface CandidateSubmissionRequest {
+  token: string;
+  question_id?: string;
+  language: string;
+  source_code: string;
+  idempotency_key?: string;
+  execution_contract?: string;
+}
+
+export interface CandidateSafeTestResult {
+  test_number: number;
+  is_hidden: boolean;
+  passed: boolean;
+  status: string;
+  executed?: boolean;
+  input?: string | null;
+  expected_output?: string | null;
+  actual_output?: string | null;
+  candidate_stdout?: string | null;
+  execution_time_ms?: number;
+  error_message?: string | null;
+}
+
+export interface CandidateSubmissionResponse {
+  submission_id: string;
+  submission_number: number;
+  status: string;
+  execution_status?: string | null;
+  grading_status?: string | null;
+  deterministic_score?: number | null;
+  tests_total: number;
+  tests_passed: number;
+  visible_tests_passed?: number;
+  visible_tests_total?: number;
+  hidden_tests_passed?: number;
+  hidden_tests_total?: number;
+  test_results: CandidateSafeTestResult[];
+  error_message?: string | null;
+  submitted_at?: string | null;
+  graded_at?: string | null;
+  language?: string;
+  qualitative_eval_id?: string | null;
+}
+
+export const submitCandidateCode = async (
+  req: CandidateSubmissionRequest
+): Promise<CandidateSubmissionResponse> => {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (req.idempotency_key) {
+    headers['X-Idempotency-Key'] = req.idempotency_key;
+  }
+  const res = await axios.post<CandidateSubmissionResponse>(
+    '/api/copilot/technical-coding/candidate/submit',
+    req,
+    { headers }
+  );
+  return res.data;
+};
+
 // =============================================================================
 // Phase 5: AI Coding Question Generation and Interviewer Controls
 // =============================================================================

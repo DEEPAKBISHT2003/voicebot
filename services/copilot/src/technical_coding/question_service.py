@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Tuple, Union
 from loguru import logger
 from fastapi import HTTPException
 from tortoise.transactions import in_transaction
@@ -672,3 +672,56 @@ class TechnicalQuestionService:
             "started_at": tech_sess.started_at.isoformat() if tech_sess.started_at else None,
             "completed_at": tech_sess.completed_at.isoformat() if tech_sess.completed_at else None,
         }
+
+    @classmethod
+    async def finalize_active_round_for_copilot_session(
+        cls,
+        copilot_session_id: Union[str, uuid.UUID],
+    ) -> bool:
+        """
+        Idempotently concludes any active technical coding session associated with
+        copilot_session_id when the parent Copilot interview is finalized.
+        - Transitions active coding sessions (CREATED/WAITING_FOR_CANDIDATE/CANDIDATE_CONNECTED/IN_PROGRESS/PAUSED)
+          to COMPLETED and sets completed_at.
+        - Transitions only currently PUBLISHED questions to COMPLETED, preserving SUPERSEDED history.
+        - Leaves already-terminal coding sessions (COMPLETED/EXPIRED/FAILED) untouched.
+        Returns True if any active coding session was transitioned, False otherwise.
+        """
+        try:
+            sid = uuid.UUID(str(copilot_session_id))
+        except (ValueError, AttributeError):
+            return False
+
+        tech_sessions = await TechnicalCodingSessionModel.filter(copilot_session_id=sid)
+        if not tech_sessions:
+            return False
+
+        active_states = {
+            TechnicalSessionStatus.CREATED.value,
+            TechnicalSessionStatus.WAITING_FOR_CANDIDATE.value,
+            TechnicalSessionStatus.CANDIDATE_CONNECTED.value,
+            TechnicalSessionStatus.IN_PROGRESS.value,
+            TechnicalSessionStatus.PAUSED.value,
+        }
+
+        now = datetime.now(timezone.utc)
+        transitioned = False
+
+        for tech_sess in tech_sessions:
+            if tech_sess.status not in active_states:
+                continue
+
+            tech_sess.status = TechnicalSessionStatus.COMPLETED.value
+            if not tech_sess.completed_at:
+                tech_sess.completed_at = now
+            await tech_sess.save()
+
+            # Transition only currently PUBLISHED questions; preserve SUPERSEDED questions
+            await TechnicalCodingQuestionModel.filter(
+                technical_session_id=tech_sess.id,
+                status=QuestionStatus.PUBLISHED.value,
+            ).update(status=QuestionStatus.COMPLETED.value)
+
+            transitioned = True
+
+        return transitioned

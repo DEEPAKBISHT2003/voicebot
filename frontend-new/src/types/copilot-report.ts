@@ -1,4 +1,4 @@
-﻿export interface HolisticDimension {
+export interface HolisticDimension {
   score: number;
   summary: string;
 }
@@ -49,6 +49,135 @@ export interface EvidenceData {
   confirmed_qa_pairs?: any[];
 }
 
+export interface TechnicalCodingReportSessionSummary {
+  coding_round_status: string;
+  question_title?: string | null;
+  problem_description?: string | null;
+  programming_language?: string | null;
+  submission_attempts_count: number;
+  latest_submission_status?: string | null;
+}
+
+export interface TechnicalCodingReportDeterministicEvaluation {
+  deterministic_score?: number | null;
+  total_test_cases: number;
+  passed_test_cases: number;
+  failed_test_cases: number;
+  visible_tests_passed: number;
+  visible_tests_total: number;
+  hidden_tests_passed: number;
+  hidden_tests_total: number;
+  grading_status?: string | null;
+}
+
+export interface TechnicalCodingReportQualitativeEvaluation {
+  evaluation_status: string;
+  overall_score?: number | null;
+  problem_solving_score?: number | null;
+  code_quality_score?: number | null;
+  time_complexity_score?: number | null;
+  space_complexity_score?: number | null;
+  best_practices_score?: number | null;
+  time_complexity_analysis?: string | null;
+  space_complexity_analysis?: string | null;
+  strengths?: string[];
+  areas_for_improvement?: string[];
+  feedback?: string | null;
+  error?: string | null;
+}
+
+export interface TechnicalCodingReportSubmissionHistoryItem {
+  submission_id: string;
+  question_id?: string | null;
+  question_number?: number | null;
+  submission_number: number;
+  submitted_at?: string | null;
+  programming_language: string;
+  source_code: string;
+  status: string;
+  execution_status?: string | null;
+  grading_status?: string | null;
+  deterministic_score?: number | null;
+  total_test_cases: number;
+  passed_test_cases: number;
+  failed_test_cases: number;
+  visible_tests_passed: number;
+  visible_tests_total: number;
+  hidden_tests_passed: number;
+  hidden_tests_total: number;
+  evaluation_status?: string | null;
+  overall_qualitative_score?: number | null;
+}
+
+export interface TechnicalCodingReportQuestionSummary {
+  question_id: string;
+  question_number: number;
+  title: string;
+  description: string;
+  difficulty: string;
+  programming_language?: string | null;
+  status: string;
+}
+
+export interface TechnicalCodingReportLatestSubmission {
+  submission_id: string;
+  question_id?: string | null;
+  question_number?: number | null;
+  submission_number: number;
+  submitted_at?: string | null;
+  programming_language: string;
+  source_code: string;
+  status: string;
+  execution_status?: string | null;
+  grading_status?: string | null;
+  deterministic_score?: number | null;
+}
+
+export interface TechnicalCodingReportSelectedSubmission {
+  submission_id: string;
+  question_id?: string | null;
+  question_number?: number | null;
+  submission_number: number;
+  submitted_at?: string | null;
+  programming_language: string;
+  source_code: string;
+  is_latest?: boolean;
+  selection_reason?: string | null;
+}
+
+export interface TechnicalCodingReportQuestionAssessment {
+  question_id: string;
+  question_number: number;
+  question_title: string;
+  problem_description?: string | null;
+  difficulty?: string | null;
+  language?: string | null;
+  status: string;
+  attempts_count: number;
+  question_score?: number | null;
+  latest_submission?: TechnicalCodingReportLatestSubmission | null;
+  selected_submission?: TechnicalCodingReportSelectedSubmission | null;
+  submission_history: TechnicalCodingReportSubmissionHistoryItem[];
+  deterministic_evaluation?: TechnicalCodingReportDeterministicEvaluation;
+  qualitative_evaluation: TechnicalCodingReportQualitativeEvaluation;
+}
+
+export interface TechnicalCodingReportResponse {
+  has_technical_coding: boolean;
+  session_id: string;
+  coding_round_status: string;
+  coding_round_score?: number | null;
+  session_summary: TechnicalCodingReportSessionSummary;
+  deterministic_evaluation?: TechnicalCodingReportDeterministicEvaluation;
+  qualitative_evaluation: TechnicalCodingReportQualitativeEvaluation;
+  latest_submission?: TechnicalCodingReportLatestSubmission | null;
+  selected_submission?: TechnicalCodingReportSelectedSubmission | null;
+  submissions: TechnicalCodingReportSubmissionHistoryItem[];
+  questions: TechnicalCodingReportQuestionSummary[];
+  question_reports?: TechnicalCodingReportQuestionAssessment[] | null;
+  sessions?: TechnicalCodingReportResponse[] | null;
+}
+
 export interface CopilotFinalReport {
   session_id: string;
   evaluated_at?: string;
@@ -72,5 +201,6 @@ export interface CopilotFinalReport {
   transcript?: any[];
   intelligence?: any;
   assistance?: any;
+  technical_coding?: TechnicalCodingReportResponse | null;
   error?: string;
 }

@@ -58,52 +58,11 @@ def run_async(coro):
 
 VALID_LLM_OUTPUT_DICT = {
     "dimensions": {
-        "code_quality": {
-            "score": 8,
-            "explanation": "Clear function breakdown with idiomatic variable names.",
-            "evidence": "def two_sum(nums, target):",
-            "suggestions": ["Add type hints."],
-        },
-        "problem_solving": {
-            "score": 9,
-            "explanation": "Optimal single-pass hash map approach handles duplicates.",
-            "evidence": "seen_map[val] = idx",
-            "suggestions": [],
-        },
-        "time_complexity": {
-            "score": 9,
-            "expected": "O(N)",
-            "estimated": "O(N)",
-            "explanation": "Single iteration through array with O(1) hash map lookups.",
-            "suggestions": [],
-        },
-        "space_complexity": {
-            "score": 8,
-            "expected": "O(N)",
-            "estimated": "O(N)",
-            "explanation": "Auxiliary hash map stores at most N elements.",
-            "suggestions": ["Early exit on empty input."],
-        },
-        "best_practices": {
-            "score": 8,
-            "explanation": "Proper exception handling and early return guards.",
-            "evidence": "if not nums: return []",
-            "suggestions": ["Consistent docstring formatting."],
-        },
-    },
-    "overall_assessment": {
-        "strengths": [
-            "Optimal O(N) time complexity approach using hash map.",
-            "Clean, readable variable naming and early termination guards.",
-        ],
-        "weaknesses": [
-            "Missing docstrings on private helper routines.",
-        ],
-        "improvement_areas": [
-            "Consider edge case of duplicate targets explicitly.",
-        ],
-        "interviewer_feedback": "Candidate demonstrated strong problem-solving skills with clean code.",
-    },
+        "problem_solving": {"score": 9},
+        "code_quality": {"score": 8},
+        "time_complexity": {"score": 9},
+        "space_complexity": {"score": 8},
+    }
 }
 
 
@@ -215,7 +174,9 @@ class TestTechnicalEvaluationServiceCore:
                 assert result.problem_solving_score == 9
                 assert result.algorithmic_efficiency_score == 9
                 assert result.overall_qualitative_score is not None
-                assert "Optimal O(N)" in result.strengths[0]
+                assert result.strengths == []
+                assert result.feedback is None
+                assert result.improvement_areas == []
                 assert "Two Sum" in mock_client.chat.completions.create.call_args[1]["messages"][1]["content"]
 
         run_async(_test())
@@ -247,14 +208,15 @@ class TestTechnicalEvaluationServiceCore:
                 result = await service.evaluate_submission(sub.id)
 
                 expected_score = calculate_weighted_score({
-                    "code_quality": 8,
                     "problem_solving": 9,
+                    "code_quality": 8,
                     "time_complexity": 9,
                     "space_complexity": 8,
-                    "best_practices": 8,
                 })
-                assert result.overall_qualitative_score == expected_score
-                assert result.overall_qualitative_score == 8
+                # 9*0.35 + 8*0.25 + 9*0.20 + 8*0.20 = 3.15 + 2.00 + 1.80 + 1.60 = 8.55
+                assert expected_score == 8.55
+                assert result.evaluation_data["calculated_score"] == 8.55
+                assert result.overall_qualitative_score == 9
                 assert result.overall_qualitative_score != 100  # Proves hallucination rejected
 
         run_async(_test())
@@ -553,16 +515,17 @@ class TestTechnicalEvaluationServiceCore:
                 assert result.algorithmic_efficiency_score == 9
                 assert result.edge_case_awareness_score is None  # Preserved as None
 
-                # JSONB payload mappings
-                assert "time_complexity" in result.complexity_analysis
-                assert "space_complexity" in result.complexity_analysis
-                assert result.complexity_analysis["time_complexity"]["estimated"] == "O(N)"
-                assert result.complexity_analysis["space_complexity"]["estimated"] == "O(N)"
-
+                # JSONB payload mappings (4 dimensions only, no narrative/best_practices)
+                assert result.complexity_analysis == {}
                 assert "dimensions" in result.evaluation_data
-                assert "best_practices" in result.evaluation_data["dimensions"]
-                assert result.evaluation_data["dimensions"]["best_practices"]["score"] == 8
-                assert result.evaluation_data["rubric_version"] == "phase6b_4"
+                assert set(result.evaluation_data["dimensions"].keys()) == {
+                    "problem_solving",
+                    "code_quality",
+                    "time_complexity",
+                    "space_complexity",
+                }
+                assert result.evaluation_data["calculated_score"] == 8.55
+                assert result.evaluation_data["rubric_version"] == "phase2_3_14"
 
         run_async(_test())
 
@@ -574,3 +537,205 @@ class TestTechnicalEvaluationServiceCore:
         truncated_json = "{\"dimensions\": {\"code_quality\": 8}"  # Missing trailing brace
         repaired = clean_json_loads(truncated_json)
         assert repaired["dimensions"]["code_quality"] == 8
+
+    def test_14_dimensions_returned_as_recognizable_list_normalized_and_succeeds(self):
+        """Regression for live Q1 failure: dimensions returned as a 5-item list with dimension keys."""
+        async def _test():
+            sub = make_test_submission()
+            eval_record = make_test_evaluation(sub.id, status="PENDING")
+
+            list_dims_payload = {
+                "dimensions": [
+                    {"dimension": k, **v}
+                    for k, v in VALID_LLM_OUTPUT_DICT["dimensions"].items()
+                ],
+            }
+            mock_client = create_mock_llm_client(json.dumps(list_dims_payload))
+            service = TechnicalEvaluationService(client=mock_client)
+
+            with patch.object(TechnicalCodingSubmissionModel, "get_or_none", AsyncMock(return_value=sub)), \
+                 patch.object(TechnicalCodingEvaluationModel, "get_or_create", AsyncMock(return_value=(eval_record, True))), \
+                 patch.object(TechnicalCodingEvaluationModel, "filter") as mock_filter:
+
+                mock_qs = MagicMock()
+                mock_qs.update = AsyncMock(return_value=1)
+                mock_filter.return_value = mock_qs
+
+                result = await service.evaluate_submission(sub.id)
+
+                assert result.status == EvaluationStatus.COMPLETED.value
+                assert result.evaluation_data["calculated_score"] == 8.55
+                assert mock_client.chat.completions.create.call_count == 1
+
+        run_async(_test())
+
+    def test_15_dimensions_list_with_unknown_or_duplicate_dimension_fails_safely(self):
+        """Unknown or duplicate dimensions in list-form payload must NOT be silently discarded."""
+        async def _test():
+            for bad_list in [
+                # Duplicate code_quality
+                [
+                    {"dimension": "code_quality", **VALID_LLM_OUTPUT_DICT["dimensions"]["code_quality"]},
+                    {"dimension": "code_quality", **VALID_LLM_OUTPUT_DICT["dimensions"]["code_quality"]},
+                ],
+                # Unknown dimension
+                [
+                    {"dimension": "unknown_metric", "score": 5},
+                    *[{"dimension": k, **v} for k, v in VALID_LLM_OUTPUT_DICT["dimensions"].items()],
+                ],
+            ]:
+                sub = make_test_submission()
+                eval_record = make_test_evaluation(sub.id, status="PENDING")
+                payload = {"dimensions": bad_list}
+                mock_client = create_mock_llm_client(json.dumps(payload))
+                service = TechnicalEvaluationService(client=mock_client)
+
+                with patch.object(TechnicalCodingSubmissionModel, "get_or_none", AsyncMock(return_value=sub)), \
+                     patch.object(TechnicalCodingEvaluationModel, "get_or_create", AsyncMock(return_value=(eval_record, True))), \
+                     patch.object(TechnicalCodingEvaluationModel, "filter") as mock_filter:
+
+                    mock_qs = MagicMock()
+                    mock_qs.update = AsyncMock(return_value=1)
+                    mock_filter.return_value = mock_qs
+
+                    result = await service.evaluate_submission(sub.id)
+                    assert result.status == EvaluationStatus.FAILED.value
+                    assert result.overall_qualitative_score is None
+
+        run_async(_test())
+
+    def test_16_numeric_only_dimensions_without_explanations_or_best_practices_succeeds(self):
+        """
+        Phase 2.3.14: best_practices and explanations are not required in new evaluation responses,
+        while missing or out-of-range dimension scores fail cleanly without fabricating scores.
+        """
+        async def _test():
+            # Case A: Bare numeric scores without explanations or best_practices -> succeeds
+            sub_a = make_test_submission()
+            eval_a = make_test_evaluation(sub_a.id, status="PENDING")
+            payload_a = {
+                "dimensions": {
+                    "problem_solving": 8,
+                    "code_quality": 7,
+                    "time_complexity": 9,
+                    "space_complexity": 6,
+                }
+            }
+            client_a = create_mock_llm_client(json.dumps(payload_a))
+            svc_a = TechnicalEvaluationService(client=client_a)
+
+            with patch.object(TechnicalCodingSubmissionModel, "get_or_none", AsyncMock(return_value=sub_a)), \
+                 patch.object(TechnicalCodingEvaluationModel, "get_or_create", AsyncMock(return_value=(eval_a, True))), \
+                 patch.object(TechnicalCodingEvaluationModel, "filter") as mock_filter:
+                mock_qs = MagicMock()
+                mock_qs.update = AsyncMock(return_value=1)
+                mock_filter.return_value = mock_qs
+                res_a = await svc_a.evaluate_submission(sub_a.id)
+                assert res_a.status == EvaluationStatus.COMPLETED.value
+                # 8*0.35 + 7*0.25 + 9*0.20 + 6*0.20 = 2.80 + 1.75 + 1.80 + 1.20 = 7.55
+                assert res_a.evaluation_data["calculated_score"] == 7.55
+
+            # Case B: Missing dimension or out-of-range score -> fails without fabricating
+            sub_b = make_test_submission()
+            eval_b = make_test_evaluation(sub_b.id, status="PENDING")
+            payload_b = {
+                "dimensions": {
+                    "problem_solving": {"score": 8},
+                    "code_quality": {"score": 12},
+                    "time_complexity": {"score": 7},
+                }
+            }
+            client_b = create_mock_llm_client(json.dumps(payload_b))
+            svc_b = TechnicalEvaluationService(client=client_b)
+
+            with patch.object(TechnicalCodingSubmissionModel, "get_or_none", AsyncMock(return_value=sub_b)), \
+                 patch.object(TechnicalCodingEvaluationModel, "get_or_create", AsyncMock(return_value=(eval_b, True))), \
+                 patch.object(TechnicalCodingEvaluationModel, "filter") as mock_filter:
+                mock_qs = MagicMock()
+                mock_qs.update = AsyncMock(return_value=1)
+                mock_filter.return_value = mock_qs
+                res_b = await svc_b.evaluate_submission(sub_b.id)
+                assert res_b.status == EvaluationStatus.FAILED.value
+                assert res_b.overall_qualitative_score is None
+
+        run_async(_test())
+
+    def test_17_controlled_correction_retry_succeeds_once_without_duplicate_records(self):
+        """
+        When initial LLM output fails validation, one controlled correction retry
+        is attempted with the validation error and succeeds without creating duplicate records.
+        """
+        async def _test():
+            sub = make_test_submission()
+            eval_record = make_test_evaluation(sub.id, status="PENDING")
+
+            bad_payload = {"dimensions": {"code_quality": {"score": 5}}, "overall_assessment": {}}
+            bad_msg = MagicMock()
+            bad_msg.content = json.dumps(bad_payload)
+            bad_choice = MagicMock()
+            bad_choice.message = bad_msg
+            bad_resp = MagicMock()
+            bad_resp.choices = [bad_choice]
+            bad_resp.usage = MagicMock(prompt_tokens=100, completion_tokens=40, total_tokens=140)
+
+            good_msg = MagicMock()
+            good_msg.content = json.dumps(VALID_LLM_OUTPUT_DICT)
+            good_choice = MagicMock()
+            good_choice.message = good_msg
+            good_resp = MagicMock()
+            good_resp.choices = [good_choice]
+            good_resp.usage = MagicMock(prompt_tokens=120, completion_tokens=80, total_tokens=200)
+
+            mock_client = MagicMock()
+            mock_client.chat = MagicMock()
+            mock_client.chat.completions = MagicMock()
+            mock_client.chat.completions.create = AsyncMock(side_effect=[bad_resp, good_resp])
+
+            service = TechnicalEvaluationService(client=mock_client)
+
+            with patch.object(TechnicalCodingSubmissionModel, "get_or_none", AsyncMock(return_value=sub)), \
+                 patch.object(TechnicalCodingEvaluationModel, "get_or_create", AsyncMock(return_value=(eval_record, True))) as mock_goc, \
+                 patch.object(TechnicalCodingEvaluationModel, "filter") as mock_filter:
+
+                mock_qs = MagicMock()
+                mock_qs.update = AsyncMock(return_value=1)
+                mock_filter.return_value = mock_qs
+
+                result = await service.evaluate_submission(sub.id)
+
+                assert result.status == EvaluationStatus.COMPLETED.value
+                assert result.evaluation_data["calculated_score"] == 8.55
+                assert result.overall_qualitative_score == 9
+                assert mock_client.chat.completions.create.call_count == 2
+                assert mock_goc.call_count == 1
+                assert result.token_usage["total_tokens"] == 340
+
+        run_async(_test())
+
+    def test_18_controlled_correction_retry_failure_persists_failed_without_fabricated_scores(self):
+        """If both initial response and the single correction retry fail, persist FAILED with None scores."""
+        async def _test():
+            sub = make_test_submission()
+            eval_record = make_test_evaluation(sub.id, status="PENDING")
+
+            bad_payload = json.dumps({"dimensions": [], "overall_assessment": {}})
+            mock_client = create_mock_llm_client(bad_payload)
+            service = TechnicalEvaluationService(client=mock_client)
+
+            with patch.object(TechnicalCodingSubmissionModel, "get_or_none", AsyncMock(return_value=sub)), \
+                 patch.object(TechnicalCodingEvaluationModel, "get_or_create", AsyncMock(return_value=(eval_record, True))) as mock_goc, \
+                 patch.object(TechnicalCodingEvaluationModel, "filter") as mock_filter:
+
+                mock_qs = MagicMock()
+                mock_qs.update = AsyncMock(return_value=1)
+                mock_filter.return_value = mock_qs
+
+                result = await service.evaluate_submission(sub.id)
+
+                assert result.status == EvaluationStatus.FAILED.value
+                assert result.overall_qualitative_score is None
+                assert result.code_quality_score is None
+                assert mock_client.chat.completions.create.call_count == 2
+                assert mock_goc.call_count == 1
+
+        run_async(_test())

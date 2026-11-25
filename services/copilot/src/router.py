@@ -913,6 +913,18 @@ async def get_copilot_status(
                     sess["status"] = "Service Disconnected" if db_sess.get("service_off") else "Session completed."
             except Exception:
                 pass
+        elif isinstance(final_rep, dict):
+            try:
+                from services.copilot.src.technical_coding.report_service import TechnicalCodingReportService
+                refreshed_rep, rep_updated = await TechnicalCodingReportService.refresh_report_technical_coding(
+                    session_id, final_rep
+                )
+                if rep_updated:
+                    final_rep = refreshed_rep
+                    sess["final_report"] = final_rep
+                    await repo.save_session(session_id, {"final_report": final_rep, "is_finalized": True})
+            except Exception as tc_sync_err:
+                logger.debug(f"[Status] Notice refreshing technical coding for active session {session_id}: {tc_sync_err}")
 
         intelligence = engine.get_intelligence() if engine else {}
         assistance = engine.get_assistance() if engine else {}
@@ -1920,7 +1932,7 @@ async def get_session_evaluations_summary(
     sub_ids = [s["id"] for s in submissions]
     eval_records = await TechnicalCodingEvaluationModel.filter(
         submission_id__in=sub_ids
-    ).values("submission_id", "status", "overall_qualitative_score", "evaluated_at")
+    ).values("submission_id", "status", "overall_qualitative_score", "evaluation_data", "evaluated_at")
 
     eval_by_sub = {e["submission_id"]: e for e in eval_records}
 
@@ -1935,7 +1947,16 @@ async def get_session_evaluations_summary(
         sid = s["id"]
         ev = eval_by_sub.get(sid)
         ev_status = ev["status"] if ev else None
-        ev_score = ev.get("overall_qualitative_score") if ev else None
+        ev_score: Optional[float] = None
+        if ev and ev_status == EvaluationStatus.COMPLETED.value:
+            ev_data = ev.get("evaluation_data")
+            calc_score = ev_data.get("calculated_score") if isinstance(ev_data, dict) else None
+            if not isinstance(calc_score, bool) and isinstance(calc_score, (int, float)):
+                ev_score = round(float(calc_score), 2)
+            else:
+                legacy_score = ev.get("overall_qualitative_score")
+                if not isinstance(legacy_score, bool) and isinstance(legacy_score, (int, float)):
+                    ev_score = round(float(legacy_score), 2)
         ev_at = ev["evaluated_at"].isoformat() if ev and ev.get("evaluated_at") else None
 
         if ev_status == EvaluationStatus.PENDING.value:
@@ -1961,7 +1982,7 @@ async def get_session_evaluations_summary(
             )
         )
 
-    avg_score = round(sum(completed_scores) / len(completed_scores), 1) if completed_scores else None
+    avg_score = round(sum(completed_scores) / len(completed_scores), 2) if completed_scores else None
 
     return SessionEvaluationSummaryResponse(
         session_id=session_id,

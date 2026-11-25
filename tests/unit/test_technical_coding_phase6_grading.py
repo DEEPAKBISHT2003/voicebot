@@ -401,7 +401,7 @@ class TestDeterministicScoring:
             hidden_passed=0,
             hidden_total=0,
         )
-        assert score == 0
+        assert score is None
 
     def test_score_clamped_bounds(self):
         assert calculate_deterministic_score(10, 5, 10, 5) == 100

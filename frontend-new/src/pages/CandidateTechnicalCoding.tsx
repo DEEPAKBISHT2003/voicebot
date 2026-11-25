@@ -11,21 +11,23 @@ import {
   RotateCcw,
   FileCode,
   User,
-  Lock,
   RefreshCw,
   AlertCircle,
   Terminal,
   Sliders,
   Pause,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   validateCandidateToken,
   bootstrapCandidateWorkspace,
   executeCandidateCode,
+  submitCandidateCode,
   getCandidateTechnicalCodingWebSocketUrl,
   type CandidateValidationResponse,
   type CandidateQuestion,
   type CodeExecutionResult,
+  type CandidateSubmissionResponse,
 } from '../api/copilot';
 
 type ValidationState =
@@ -48,6 +50,48 @@ const DEFAULT_JS_STARTER = `// Write your JavaScript solution below
 
 `;
 
+// Phase 2.2.2: Session storage persistence for pending submission idempotency across page reloads
+interface PendingSubmissionData {
+  key: string;
+  questionId: string;
+  language: string;
+  sourceCode: string;
+}
+
+const PENDING_SUBMISSION_STORAGE_KEY = 'candidate_pending_submission';
+
+const loadPendingSubmissionFromStorage = (): PendingSubmissionData | null => {
+  try {
+    const raw = sessionStorage.getItem(PENDING_SUBMISSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.key === 'string' &&
+      typeof parsed.questionId === 'string' &&
+      typeof parsed.language === 'string' &&
+      typeof parsed.sourceCode === 'string'
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const savePendingSubmissionToStorage = (data: PendingSubmissionData | null) => {
+  try {
+    if (!data) {
+      sessionStorage.removeItem(PENDING_SUBMISSION_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(PENDING_SUBMISSION_STORAGE_KEY, JSON.stringify(data));
+    }
+  } catch {
+    // Ignore storage write errors (e.g. quota, private browsing)
+  }
+};
+
 export const CandidateTechnicalCoding: React.FC = () => {
   const [state, setState] = useState<ValidationState>('LOADING');
   const [sessionData, setSessionData] = useState<CandidateValidationResponse | null>(null);
@@ -68,7 +112,24 @@ export const CandidateTechnicalCoding: React.FC = () => {
   const [stdin, setStdin] = useState<string>('');
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [executionResult, setExecutionResult] = useState<CodeExecutionResult | null>(null);
-  const [activeConsoleTab, setActiveConsoleTab] = useState<'output' | 'stdin'>('output');
+  const [activeConsoleTab, setActiveConsoleTab] = useState<'output' | 'stdin' | 'submission'>('output');
+
+  // Submission & Grading State (Phase 2.2 & 2.2.1)
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [showSubmitModal, setShowSubmitModal] = useState<boolean>(false);
+  const [submissionResult, setSubmissionResult] = useState<CandidateSubmissionResponse | null>(null);
+  const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const isSubmittingRef = useRef<boolean>(false);
+
+  // Phase 2.2.1 & 2.2.2: Track pending submission attempt across retries and page reloads
+  const pendingSubmissionRef = useRef<PendingSubmissionData | null>(loadPendingSubmissionFromStorage());
+
+  // Phase 2.2.1: Track exact payload of last completed submission to prevent accidental resubmission
+  const lastSubmittedPayloadRef = useRef<{
+    questionId: string;
+    language: string;
+    sourceCode: string;
+  } | null>(null);
 
   // Store active candidate token strictly in component memory (ref)
   const tokenRef = useRef<string | null>(null);
@@ -296,6 +357,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
             } else if (msg.data?.status === 'COMPLETED') {
               setState('INELIGIBLE');
               try { sessionStorage.removeItem('candidate_tech_token'); } catch {}
+              savePendingSubmissionToStorage(null);
             }
             if (msg.data?.question) {
               setSessionData((prev) => (prev ? { ...prev, question: msg.data.question } : null));
@@ -306,12 +368,17 @@ export const CandidateTechnicalCoding: React.FC = () => {
             if (newQ && newQ.id) {
               setSessionData((prev) => (prev ? { ...prev, question: newQ } : null));
               initializeDrafts(newQ);
+              pendingSubmissionRef.current = null;
+              savePendingSubmissionToStorage(null);
             }
           } else if (msg.type === 'technical_coding.question_updated') {
             const updatedQ = msg.data?.question !== undefined ? msg.data.question : msg.data;
             setSessionData((prev) => (prev ? { ...prev, question: updatedQ } : null));
             if (updatedQ) {
               initializeDrafts(updatedQ);
+            } else {
+              pendingSubmissionRef.current = null;
+              savePendingSubmissionToStorage(null);
             }
           } else if (msg.type === 'technical_coding.round_paused') {
             setIsRoundPaused(true);
@@ -322,6 +389,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
             setIsRoundPaused(false);
           } else if (msg.type === 'technical_coding.round_ended') {
             setState('INELIGIBLE');
+            savePendingSubmissionToStorage(null);
             try { sessionStorage.removeItem('candidate_tech_token'); } catch {}
           }
         } catch (e) {
@@ -384,6 +452,9 @@ export const CandidateTechnicalCoding: React.FC = () => {
 
   // Editor code change handler: updates draft only for currently active question & language
   const handleCodeChange = (val?: string) => {
+    // Phase 2.2.1 & 2.2.2: Modifying code creates a new logical submission; invalidate any pending retry key
+    pendingSubmissionRef.current = null;
+    savePendingSubmissionToStorage(null);
     setDraftsByQuestionId((prev) => {
       const existing = prev[activeQuestionId] || {
         python: question?.starter_code?.python || DEFAULT_PYTHON_STARTER,
@@ -432,8 +503,106 @@ export const CandidateTechnicalCoding: React.FC = () => {
     }
   };
 
+  // Phase 2.2.1: Check whether the current draft has already been submitted and graded
+  const isAlreadySubmitted = Boolean(
+    submissionResult &&
+    lastSubmittedPayloadRef.current &&
+    question?.id &&
+    lastSubmittedPayloadRef.current.questionId === String(question.id) &&
+    lastSubmittedPayloadRef.current.language === selectedLanguage &&
+    lastSubmittedPayloadRef.current.sourceCode === getActiveCode()
+  );
+
+  // Phase 2.2 & 2.2.1: Candidate code submission handler
+  const handleConfirmSubmit = async () => {
+    const token = tokenRef.current;
+    if (!token || isSubmittingRef.current || isRoundPaused || !question?.id) return;
+
+    const sourceCode = getActiveCode();
+    if (!sourceCode || !sourceCode.trim()) {
+      setSubmissionError('Cannot submit empty solution code.');
+      setShowSubmitModal(false);
+      setActiveConsoleTab('submission');
+      return;
+    }
+
+    const currentPayload = {
+      questionId: String(question.id),
+      language: selectedLanguage,
+      sourceCode,
+    };
+
+    // Phase 2.2.1: Prevent duplicate submission of identical completed code
+    if (
+      submissionResult &&
+      lastSubmittedPayloadRef.current &&
+      lastSubmittedPayloadRef.current.questionId === currentPayload.questionId &&
+      lastSubmittedPayloadRef.current.language === currentPayload.language &&
+      lastSubmittedPayloadRef.current.sourceCode === currentPayload.sourceCode
+    ) {
+      setShowSubmitModal(false);
+      setActiveConsoleTab('submission');
+      return;
+    }
+
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+    setSubmissionError(null);
+    setShowSubmitModal(false);
+    setActiveConsoleTab('submission');
+
+    // Phase 2.2.2: Restore from sessionStorage if ref is null (e.g. after reload)
+    if (!pendingSubmissionRef.current) {
+      pendingSubmissionRef.current = loadPendingSubmissionFromStorage();
+    }
+
+    // Phase 2.2.1 & 2.2.2: Reuse existing idempotency key if retrying the same logical submission,
+    // otherwise generate a brand-new idempotency key and persist to sessionStorage.
+    let idempotencyKey: string;
+    if (
+      pendingSubmissionRef.current &&
+      pendingSubmissionRef.current.questionId === currentPayload.questionId &&
+      pendingSubmissionRef.current.language === currentPayload.language &&
+      pendingSubmissionRef.current.sourceCode === currentPayload.sourceCode
+    ) {
+      idempotencyKey = pendingSubmissionRef.current.key;
+    } else {
+      idempotencyKey = `sub_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+      const pendingData: PendingSubmissionData = {
+        key: idempotencyKey,
+        ...currentPayload,
+      };
+      pendingSubmissionRef.current = pendingData;
+      savePendingSubmissionToStorage(pendingData);
+    }
+
+    try {
+      const res = await submitCandidateCode({
+        token,
+        question_id: currentPayload.questionId,
+        language: currentPayload.language,
+        source_code: currentPayload.sourceCode,
+        idempotency_key: idempotencyKey,
+      });
+      setSubmissionResult(res);
+      setSubmissionError(null);
+      lastSubmittedPayloadRef.current = currentPayload;
+      pendingSubmissionRef.current = null; // Clean up pending retry key upon confirmed success
+      savePendingSubmissionToStorage(null); // Phase 2.2.2: Clear persisted pending state
+    } catch (err: any) {
+      // Keep pendingSubmissionRef.current and sessionStorage intact so retries of this submission reuse the same idempotency key
+      const detail = err.response?.data?.detail || err.message || 'Code submission failed. Please try again.';
+      setSubmissionError(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    } finally {
+      setIsSubmitting(false);
+      isSubmittingRef.current = false;
+    }
+  };
+
   // Reset starter code for the active question & language
   const handleResetTemplate = () => {
+    pendingSubmissionRef.current = null;
+    savePendingSubmissionToStorage(null);
     if (
       window.confirm(
         'Are you sure you want to reset your code to the initial starter template? Current unsaved draft for this language will be replaced.'
@@ -749,6 +918,53 @@ export const CandidateTechnicalCoding: React.FC = () => {
                     )}
                   </div>
                 )}
+
+                {/* 3. Legacy Examples (if available for backward compatibility) */}
+                {question.examples && question.examples.length > 0 && (
+                  <div data-testid="problem-examples" className="space-y-3 pt-2 border-t border-slate-800/80">
+                    <span className="text-slate-300 font-bold uppercase tracking-wider text-[11px] block">
+                      Examples:
+                    </span>
+                    <div className="space-y-2">
+                      {question.examples.map((ex, idx) => (
+                        <div key={idx} className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1 font-mono text-xs">
+                          <div>
+                            <strong className="text-slate-400 font-sans">Input: </strong>
+                            <span className="text-indigo-300">
+                              {typeof ex.input === 'string' ? ex.input : JSON.stringify(ex.input, null, 2)}
+                            </span>
+                          </div>
+                          <div>
+                            <strong className="text-slate-400 font-sans">Output: </strong>
+                            <span className="text-emerald-300">
+                              {typeof ex.output === 'string' ? ex.output : JSON.stringify(ex.output, null, 2)}
+                            </span>
+                          </div>
+                          {ex.explanation && (
+                            <div className="text-slate-400 font-sans text-xs pt-1">
+                              <strong>Explanation: </strong>
+                              <span>{ex.explanation}</span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. Legacy Constraints (if available for backward compatibility) */}
+                {question.constraints && question.constraints.length > 0 && (
+                  <div data-testid="problem-constraints" className="space-y-2 pt-2 border-t border-slate-800/80">
+                    <span className="text-slate-300 font-bold uppercase tracking-wider text-[11px] block">
+                      Constraints:
+                    </span>
+                    <ul className="list-disc list-inside space-y-1 text-slate-300 font-mono text-xs bg-slate-950/60 p-3 rounded-lg border border-slate-800/80">
+                      {question.constraints.map((c, idx) => (
+                        <li key={idx}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -788,7 +1004,11 @@ export const CandidateTechnicalCoding: React.FC = () => {
               <button
                 type="button"
                 data-testid="lang-select-python"
-                onClick={() => setSelectedLanguage('python')}
+                onClick={() => {
+                  pendingSubmissionRef.current = null;
+                  savePendingSubmissionToStorage(null);
+                  setSelectedLanguage('python');
+                }}
                 className={`px-3 py-1 text-xs font-mono font-semibold rounded-t transition-colors ${
                   selectedLanguage === 'python'
                     ? 'bg-[#1e1e1e] text-white border-b-2 border-indigo-500'
@@ -800,7 +1020,11 @@ export const CandidateTechnicalCoding: React.FC = () => {
               <button
                 type="button"
                 data-testid="lang-select-javascript"
-                onClick={() => setSelectedLanguage('javascript')}
+                onClick={() => {
+                  pendingSubmissionRef.current = null;
+                  savePendingSubmissionToStorage(null);
+                  setSelectedLanguage('javascript');
+                }}
                 className={`px-3 py-1 text-xs font-mono font-semibold rounded-t transition-colors ${
                   selectedLanguage === 'javascript'
                     ? 'bg-[#1e1e1e] text-white border-b-2 border-indigo-500'
@@ -850,14 +1074,27 @@ export const CandidateTechnicalCoding: React.FC = () => {
 
               <button
                 type="button"
-                disabled
-                title="Available in a later phase."
+                onClick={() => setShowSubmitModal(true)}
+                disabled={isSubmitting || isRoundPaused || !question || !tokenRef.current}
+                title={isRoundPaused ? 'Coding round is currently paused' : 'Submit final code for evaluation'}
                 data-testid="submit-code-btn"
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-emerald-950 text-emerald-400 border border-emerald-800/60 opacity-60 cursor-not-allowed select-none"
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold shadow-sm transition-all ${
+                  isSubmitting || isRoundPaused || !question || !tokenRef.current
+                    ? 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-75'
+                    : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer active:scale-95'
+                }`}
               >
-                <Send className="h-3 w-3" />
-                <span>Submit</span>
-                <Lock className="h-2.5 w-2.5 text-emerald-600" />
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>Submitting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-3 w-3" />
+                    <span>Submit</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -955,6 +1192,33 @@ export const CandidateTechnicalCoding: React.FC = () => {
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  data-testid="tab-console-submission"
+                  onClick={() => setActiveConsoleTab('submission')}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-t transition-colors ${
+                    activeConsoleTab === 'submission'
+                      ? 'bg-[#181818] text-white border-b-2 border-emerald-500 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Send className="h-3 w-3" />
+                  <span>Submission</span>
+                  {submissionResult && (
+                    <span
+                      data-testid="submission-tab-badge"
+                      className="text-[9px] px-1.5 py-0.2 rounded font-bold uppercase bg-emerald-950 text-emerald-400 border border-emerald-800"
+                    >
+                      {submissionResult.deterministic_score !== null && submissionResult.deterministic_score !== undefined
+                        ? `${submissionResult.deterministic_score}%`
+                        : 'Received'}
+                    </span>
+                  )}
+                  {submissionError && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                  )}
+                </button>
               </div>
 
               {/* Execution Metrics (Time / Memory) */}
@@ -1019,7 +1283,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
                     Click "Run Code" above to execute your solution in the isolated sandbox.
                   </div>
                 )
-              ) : (
+              ) : activeConsoleTab === 'stdin' ? (
                 /* Stdin Tab */
                 <div className="h-full flex flex-col space-y-1.5">
                   <label className="text-[10px] text-slate-400 font-medium">Standard input passed to program via stdin:</label>
@@ -1030,6 +1294,126 @@ export const CandidateTechnicalCoding: React.FC = () => {
                     placeholder="Enter custom input values (e.g. 5&#10;1 2 3 4 5)..."
                     className="flex-1 w-full bg-slate-950 text-slate-200 border border-slate-800 rounded p-2 text-xs font-mono resize-none focus:outline-none focus:border-indigo-500"
                   />
+                </div>
+              ) : (
+                /* Submission Tab */
+                <div className="h-full flex flex-col space-y-2">
+                  {isSubmitting ? (
+                    <div data-testid="submission-loading-state" className="flex items-center gap-2 text-slate-400 h-full justify-center">
+                      <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                      <span>Submitting solution and recording snapshot...</span>
+                    </div>
+                  ) : submissionError ? (
+                    <div data-testid="submission-error-container" className="space-y-2 p-1">
+                      <div className="flex items-center gap-2 text-rose-400 font-bold text-xs">
+                        <AlertCircle className="h-4 w-4" />
+                        <span>Submission Failed</span>
+                      </div>
+                      <pre data-testid="submission-error-message" className="text-rose-300 bg-rose-950/40 p-3 rounded-lg border border-rose-900/50 whitespace-pre-wrap">
+                        {submissionError}
+                      </pre>
+                      <p className="text-[11px] text-slate-400">
+                        You can adjust your solution and click &quot;Submit&quot; again to retry.
+                      </p>
+                    </div>
+                  ) : submissionResult ? (
+                    submissionResult.deterministic_score === null || submissionResult.deterministic_score === undefined || submissionResult.tests_total === 0 ? (
+                      /* Scenario B: No automated tests configured */
+                      <div data-testid="submission-sample-only-container" className="space-y-3 p-1">
+                        <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                            <span className="font-bold text-white text-xs">
+                              Submission #{submissionResult.submission_number} Received
+                            </span>
+                          </div>
+                          <span
+                            data-testid="submission-status-badge"
+                            className="text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-800 px-2 py-0.5 rounded font-mono font-bold uppercase"
+                          >
+                            Qualitative Review
+                          </span>
+                        </div>
+                        <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-2 text-xs">
+                          <div className="text-emerald-400 font-semibold flex items-center gap-1.5">
+                            <span>✓ Code snapshot successfully frozen</span>
+                          </div>
+                          <p data-testid="submission-manual-notice" className="text-slate-300 leading-relaxed text-[11px]">
+                            Automated test cases were not configured for this question. Your solution has been safely recorded and forwarded for qualitative and interviewer evaluation.
+                          </p>
+                          {submissionResult.submitted_at && (
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              Submitted at: {new Date(submissionResult.submitted_at).toLocaleTimeString()}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      /* Scenario A: Automated tests configured */
+                      <div data-testid="submission-graded-container" className="space-y-3 p-1">
+                        <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                            <span className="font-bold text-white text-xs">
+                              Submission #{submissionResult.submission_number} Graded
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span
+                              data-testid="submission-score-badge"
+                              className="text-[11px] font-bold font-mono text-emerald-400 bg-emerald-950 border border-emerald-800 px-2 py-0.5 rounded"
+                            >
+                              {submissionResult.deterministic_score}%
+                            </span>
+                            <span
+                              data-testid="submission-status-badge"
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
+                                submissionResult.grading_status === 'PASSED'
+                                  ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
+                                  : submissionResult.grading_status === 'PARTIAL'
+                                  ? 'bg-amber-950 text-amber-400 border border-amber-800'
+                                  : 'bg-rose-950 text-rose-400 border border-rose-800'
+                              }`}
+                            >
+                              {submissionResult.grading_status || 'GRADED'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono">
+                          Tests Passed: {submissionResult.tests_passed} / {submissionResult.tests_total}
+                        </div>
+                        {submissionResult.test_results && submissionResult.test_results.length > 0 && (
+                          <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                            {submissionResult.test_results.map((tr) => (
+                              <div
+                                key={tr.test_number}
+                                className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] flex items-center justify-between font-mono"
+                              >
+                                <span className="text-slate-300">
+                                  {tr.is_hidden ? `Hidden Test #${tr.test_number}` : `Visible Test #${tr.test_number}`}
+                                </span>
+                                <span className={`font-bold ${tr.passed ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                  {tr.status}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {submissionResult.error_message && (
+                          <div
+                            data-testid="submission-graded-error-message"
+                            className="text-rose-300 bg-rose-950/40 p-2.5 rounded border border-rose-900/50 text-[11px] whitespace-pre-wrap"
+                          >
+                            {submissionResult.error_message}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  ) : (
+                    <div data-testid="submission-empty-state" className="text-slate-500 h-full flex items-center justify-center italic">
+                      Click &quot;Submit&quot; above to submit your solution for final evaluation.
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1048,6 +1432,85 @@ export const CandidateTechnicalCoding: React.FC = () => {
           </footer>
         </main>
       </div>
+
+      {/* Submit Confirmation Modal */}
+      {showSubmitModal && (
+        <div
+          data-testid="submit-confirm-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-xl p-5 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-lg bg-emerald-950/80 text-emerald-400 border border-emerald-800">
+                <Send className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Submit Solution for Evaluation</h3>
+                <p className="text-xs text-slate-400">Coding Question: {question?.title || 'Current Question'}</p>
+              </div>
+            </div>
+
+            {isAlreadySubmitted ? (
+              <div
+                data-testid="submit-already-submitted-notice"
+                className="text-xs text-amber-300 bg-amber-950/40 p-3 rounded-lg border border-amber-800/40"
+              >
+                This exact solution has already been submitted and graded (Submission #{submissionResult?.submission_number}). To submit a new attempt, edit your code first.
+              </div>
+            ) : (
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Are you ready to submit your <span className="font-semibold text-white uppercase">{selectedLanguage}</span> solution?
+                Your code will be snapshotted and evaluated.
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                data-testid="submit-cancel-btn"
+                disabled={isSubmitting}
+                onClick={() => setShowSubmitModal(false)}
+                className="px-3 py-1.5 rounded text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+              >
+                Cancel
+              </button>
+              {isAlreadySubmitted ? (
+                <button
+                  type="button"
+                  data-testid="submit-confirm-btn"
+                  onClick={() => {
+                    setShowSubmitModal(false);
+                    setActiveConsoleTab('submission');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-semibold bg-slate-700 hover:bg-slate-600 text-white shadow-sm transition-all"
+                >
+                  <span>View Submission</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="submit-confirm-btn"
+                  disabled={isSubmitting}
+                  onClick={handleConfirmSubmit}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Submitting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Confirm & Submit</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
