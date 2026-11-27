@@ -17,7 +17,16 @@ import { fetchInterviewSummary, fetchEligibleUsers } from '../../api/analytics';
 import type { AnalyticsDatePreset, EligibleUserOption } from '../../types/analytics';
 import { formatDateIST } from '../../utils/dateTime';
 
-export const InterviewActivityAnalytics: React.FC = () => {
+export interface InterviewActivityAnalyticsProps {
+  onFilterChange?: (filters: {
+    preset: AnalyticsDatePreset;
+    startDate?: string;
+    endDate?: string;
+    userId?: string;
+  }) => void;
+}
+
+export const InterviewActivityAnalytics: React.FC<InterviewActivityAnalyticsProps> = ({ onFilterChange }) => {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
 
@@ -106,6 +115,12 @@ export const InterviewActivityAnalytics: React.FC = () => {
     setCustomError(null);
     if (newPreset !== 'custom') {
       setAppliedCustomRange(null);
+      onFilterChange?.({
+        preset: newPreset,
+        startDate: undefined,
+        endDate: undefined,
+        userId: selectedUserId,
+      });
     }
   };
 
@@ -127,6 +142,12 @@ export const InterviewActivityAnalytics: React.FC = () => {
     setAppliedCustomRange({
       start: customStartDate,
       end: customEndDate,
+    });
+    onFilterChange?.({
+      preset: 'custom',
+      startDate: customStartDate,
+      endDate: customEndDate,
+      userId: selectedUserId,
     });
   };
 
@@ -191,7 +212,16 @@ export const InterviewActivityAnalytics: React.FC = () => {
                   id="admin-user-select"
                   aria-label="Track activity for user"
                   value={selectedUserId}
-                  onChange={(e) => setSelectedUserId(e.target.value)}
+                  onChange={(e) => {
+                    const newUid = e.target.value;
+                    setSelectedUserId(newUid);
+                    onFilterChange?.({
+                      preset: selectedPreset,
+                      startDate: appliedCustomRange?.start,
+                      endDate: appliedCustomRange?.end,
+                      userId: newUid,
+                    });
+                  }}
                   className="h-9 px-3 py-1.5 text-xs font-medium border border-border-gray rounded-lg bg-white text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary cursor-pointer shadow-xs max-w-[200px] truncate"
                   disabled={isLoadingUsers}
                 >
@@ -255,6 +285,12 @@ export const InterviewActivityAnalytics: React.FC = () => {
                   if (isAdmin) {
                     setSelectedUserId('all');
                   }
+                  onFilterChange?.({
+                    preset: 'all_time',
+                    startDate: undefined,
+                    endDate: undefined,
+                    userId: 'all',
+                  });
                 }}
                 className="h-9 px-2.5 text-xs text-muted-gray flex items-center gap-1.5"
                 title="Reset filters to All Time & All Users"

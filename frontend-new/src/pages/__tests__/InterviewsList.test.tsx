@@ -20,7 +20,29 @@ const { mockAuth } = vi.hoisted(() => ({
 }));
 
 vi.mock('../../context/AuthContext', () => ({
-  useAuth: () => mockAuth,
+  useAuth: () => ({
+    user: { id: 'test-admin-id', email: 'admin@voicebot.com', role: 'ADMIN', name: 'Admin User' },
+    isAuthenticated: true,
+  }),
+}));
+
+// Mock analytics API functions for InterviewActivityAnalytics integration
+vi.mock('../../api/analytics', () => ({
+  fetchInterviewSummary: vi.fn().mockResolvedValue({
+    success: true,
+    data: {
+      total_interviews: 10,
+      total_duration_seconds: 3600,
+      total_duration_minutes: 60,
+      formatted_duration: '01:00',
+      date_range: { preset: 'all_time', start_date: null, end_date: null, timezone: 'Asia/Kolkata' },
+      user: null,
+    },
+  }),
+  fetchEligibleUsers: vi.fn().mockResolvedValue([
+    { id: 'user-alice-123', name: 'Alice Developer', email: 'alice@voicebot.com', role: 'USER', is_active: true },
+    { id: 'user-bob-456', name: 'Bob Developer', email: 'bob@voicebot.com', role: 'USER', is_active: true },
+  ]),
 }));
 
 // Mock interview API functions
@@ -659,5 +681,168 @@ describe('InterviewsList Header Badges', () => {
     expect(screen.getByText('Interviews & Meetings Directory')).toBeInTheDocument();
     expect(screen.getByText('My Organized Meetings')).toBeInTheDocument();
     expect(screen.queryByText('Admin View (All Meetings)')).toBeNull();
+  });
+});
+
+describe('InterviewsList Filter Synchronization with Summary Metrics', () => {
+  let queryClient: QueryClient;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          gcTime: 0,
+        },
+      },
+    });
+
+    vi.mocked(interviewApi.listInterviews).mockResolvedValue({
+      items: [createMockSession('sess-1', 'Default Candidate')],
+      page: 1,
+      limit: 20,
+      total: 1,
+      total_pages: 1,
+    });
+  });
+
+  const renderComponent = () => {
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <InterviewsList />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+  };
+
+  it('1. Changing Track For dropdown updates directory table with selected user_id and resets to page 1', async () => {
+    renderComponent();
+
+    expect(await screen.findByText('Default Candidate')).toBeInTheDocument();
+
+    const userSelect = (await screen.findByLabelText('Track activity for user')) as HTMLSelectElement;
+    expect(userSelect).toBeInTheDocument();
+
+    // Select Alice
+    fireEvent.change(userSelect, { target: { value: 'user-alice-123' } });
+
+    await waitFor(() => {
+      expect(interviewApi.listInterviews).toHaveBeenCalledWith(
+        expect.objectContaining({
+          page: 1,
+          limit: 20,
+          user_id: 'user-alice-123',
+        })
+      );
+    });
+  });
+
+  it('2. Changing Date Range dropdown updates directory table with preset and timezone', async () => {
+    renderComponent();
+
+    expect(await screen.findByText('Default Candidate')).toBeInTheDocument();
+
+    const dateSelect = screen.getByLabelText('Date Range Filter') as HTMLSelectElement;
+    expect(dateSelect).toBeInTheDocument();
+
+    // Select this_week
+    fireEvent.change(dateSelect, { target: { value: 'this_week' } });
+
+    await waitFor(() => {
+      expect(interviewApi.listInterviews).toHaveBeenCalledWith(
+        expect.objectContaining({
+          page: 1,
+          limit: 20,
+          preset: 'this_week',
+        })
+      );
+    });
+  });
+
+  it('3. Changing filter while on page 2 resets page to 1 and requests filtered dataset', async () => {
+    vi.mocked(interviewApi.listInterviews).mockImplementation(async (params) => {
+      const page = params?.page ?? 1;
+      return {
+        items: [createMockSession(`sess-${page}`, `Candidate Page ${page}`)],
+        page,
+        limit: 20,
+        total: 40,
+        total_pages: 2,
+      };
+    });
+
+    renderComponent();
+
+    expect(await screen.findByText('Candidate Page 1')).toBeInTheDocument();
+
+    // Click Next to navigate to Page 2
+    const nextBtn = screen.getByRole('button', { name: /next page/i });
+    fireEvent.click(nextBtn);
+
+    expect(await screen.findByText('Candidate Page 2')).toBeInTheDocument();
+    expect(screen.getByText((_, el) => el?.textContent?.trim() === 'Page 2 of 2')).toBeInTheDocument();
+
+    // Now change Date Range to 'today'
+    const dateSelect = screen.getByLabelText('Date Range Filter');
+    fireEvent.change(dateSelect, { target: { value: 'today' } });
+
+    // Table should reset to page 1 and query with preset: 'today'
+    await waitFor(() => {
+      expect(interviewApi.listInterviews).toHaveBeenCalledWith(
+        expect.objectContaining({
+          page: 1,
+          preset: 'today',
+        })
+      );
+    });
+  });
+
+  it('4. Resetting filters restores All Time and All Users without filter parameters', async () => {
+    renderComponent();
+
+    expect(await screen.findByText('Default Candidate')).toBeInTheDocument();
+
+    const dateSelect = screen.getByLabelText('Date Range Filter');
+    fireEvent.change(dateSelect, { target: { value: 'today' } });
+
+    await waitFor(() => {
+      expect(interviewApi.listInterviews).toHaveBeenCalledWith(
+        expect.objectContaining({ preset: 'today' })
+      );
+    });
+
+    // Click Reset button
+    const resetBtn = await screen.findByTitle('Reset filters to All Time & All Users');
+    fireEvent.click(resetBtn);
+
+    await waitFor(() => {
+      expect(interviewApi.listInterviews).toHaveBeenCalledWith({
+        page: 1,
+        limit: 20,
+        search: undefined,
+      });
+    });
+  });
+
+  it('5. Empty state displays helpful message when active filters match 0 results', async () => {
+    vi.mocked(interviewApi.listInterviews).mockResolvedValue({
+      items: [],
+      page: 1,
+      limit: 20,
+      total: 0,
+      total_pages: 0,
+    });
+
+    renderComponent();
+
+    const dateSelect = screen.getByLabelText('Date Range Filter');
+    fireEvent.change(dateSelect, { target: { value: 'yesterday' } });
+
+    expect(await screen.findByText('No matching records')).toBeInTheDocument();
+    expect(
+      screen.getByText('No interview sessions match the selected filters. Try choosing a different date range or user.')
+    ).toBeInTheDocument();
   });
 });

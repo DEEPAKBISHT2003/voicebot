@@ -1,5 +1,6 @@
 import os
 import uuid
+import datetime
 from typing import List, Optional, Any, Dict, Tuple
 from services.interview.src.core.interfaces.repository import IInterviewRepository
 from services.interview.src.models.interview import InterviewSessionModel
@@ -269,10 +270,14 @@ class PostgresInterviewRepository(IInterviewRepository):
         search: Optional[str] = None,
         limit: int = 20,
         offset: int = 0,
+        start_utc: Optional[datetime.datetime] = None,
+        end_utc: Optional[datetime.datetime] = None,
     ) -> Tuple[int, List[dict]]:
         """
         Executes a database-level unified, deduplicated, ordered, and paginated query
         across interview_sessions and copilot_sessions using a single query execution.
+        Supports full-text search, target user filtering, date boundary filtering [start_utc, end_utc),
+        and offset-limit pagination.
         """
         from tortoise import Tortoise
         conn = Tortoise.get_connection("default")
@@ -281,7 +286,7 @@ class PostgresInterviewRepository(IInterviewRepository):
         where_clauses = []
         base_params: List[Any] = []
 
-        if not is_admin:
+        if not is_admin or (user_id and str(user_id).lower() not in ("all", "all_users", "*")):
             parsed_uid = None
             if user_id:
                 try:
@@ -300,6 +305,10 @@ class PostgresInterviewRepository(IInterviewRepository):
                 "(CAST(session_id AS TEXT) LIKE ? OR LOWER(candidate_name) LIKE LOWER(?) OR LOWER(interviewer) LIKE LOWER(?) OR LOWER(organizer_email) LIKE LOWER(?))"
             )
             base_params.extend([pattern, pattern, pattern, pattern])
+
+        if start_utc and end_utc:
+            where_clauses.append("(COALESCE(meeting_started_at, timestamp) >= ? AND COALESCE(meeting_started_at, timestamp) < ?)")
+            base_params.extend([start_utc, end_utc])
 
         where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 

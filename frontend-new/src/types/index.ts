@@ -64,5 +64,10 @@ export interface ListInterviewsParams {
   page?: number;
   limit?: number;
   search?: string;
+  preset?: string;
+  start_date?: string;
+  end_date?: string;
+  user_id?: string;
+  timezone?: string;
 }
 

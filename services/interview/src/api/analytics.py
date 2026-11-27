@@ -321,13 +321,8 @@ async def get_interview_summary(
 
     # Date range filter on actual interview start time
     if start_utc and end_utc:
-        if dialect == "postgres":
-            where_conditions.append("meeting_started_at >= ? AND meeting_started_at < ?")
-            params.extend([start_utc, end_utc])
-        else:
-            # SQLite stores ISO strings or naive timestamps
-            where_conditions.append("meeting_started_at >= ? AND meeting_started_at < ?")
-            params.extend([start_utc.isoformat(), end_utc.isoformat()])
+        where_conditions.append("meeting_started_at >= ? AND meeting_started_at < ?")
+        params.extend([start_utc, end_utc])
 
     base_where_sql = " AND ".join(where_conditions)
 
