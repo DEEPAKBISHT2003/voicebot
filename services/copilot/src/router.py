@@ -65,6 +65,7 @@ from services.copilot.src.technical_coding.models import (
 from services.copilot.src.technical_coding.constants import (
     SubmissionStatus,
     EvaluationStatus,
+    DEFAULT_CANDIDATE_LINK_EXPIRY_MINUTES,
 )
 from services.copilot.src.technical_coding.evaluation_service import TechnicalEvaluationService
 from services.copilot.src.technical_coding.schemas import (
@@ -115,9 +116,7 @@ async def start_copilot(
         elif req.technical_coding is not None:
             is_tech_enabled = bool(req.technical_coding.enabled)
 
-        tech_config = req.technical_coding
-        if is_tech_enabled and tech_config is None:
-            tech_config = TechnicalCodingConfig(enabled=True)
+        tech_config = TechnicalSessionService.build_jd_derived_config(req.jd) if is_tech_enabled else None
 
         session_id = await repo.create_session(
             jd=req.jd,
@@ -1315,7 +1314,7 @@ async def generate_candidate_access_link(
             detail="Technical coding round is not enabled for this interview session"
         )
 
-    duration_minutes = 120
+    duration_minutes = DEFAULT_CANDIDATE_LINK_EXPIRY_MINUTES
     if req:
         if req.expiry_hours is not None:
             duration_minutes = req.expiry_hours * 60
@@ -1402,6 +1401,7 @@ async def revoke_candidate_access_link(
 async def generate_technical_coding_questions(
     session_id: str,
     req: Optional[QuestionGenerationRequest] = None,
+    x_idempotency_key: Optional[str] = Header(default=None, alias="X-Idempotency-Key"),
     active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
     current_user=Depends(get_current_user),
 ):
@@ -1425,6 +1425,7 @@ async def generate_technical_coding_questions(
         copilot_session_id=sid_uuid,
         req=req,
         active_sessions=active_sessions,
+        idempotency_key=x_idempotency_key,
     )
 
 

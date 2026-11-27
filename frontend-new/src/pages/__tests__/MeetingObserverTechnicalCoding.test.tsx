@@ -24,9 +24,6 @@ vi.mock('../../api/copilot', () => ({
   getActiveCopilotSession: vi.fn(),
   startCopilot: vi.fn(),
   joinCopilotMeeting: vi.fn(),
-  generateCandidateLink: vi.fn(),
-  getCandidateLinkStatus: vi.fn(),
-  revokeCandidateLink: vi.fn(),
 }));
 
 describe('MeetingObserver Technical Coding Round Configuration', () => {
@@ -45,29 +42,9 @@ describe('MeetingObserver Technical Coding Round Configuration', () => {
     vi.mocked(copilotApi.joinCopilotMeeting).mockResolvedValue({
       status: 'bot_spawned',
     } as any);
-    vi.mocked(copilotApi.generateCandidateLink).mockResolvedValue({
-      session_id: 'copilot-tech-session-123',
-      candidate_url: '/candidate/technical-coding#token=mock-generated-token-12345',
-      candidate_token: 'mock-generated-token-12345',
-      expires_at: '2026-11-16T18:00:00+00:00',
-      status: 'ACTIVE',
-      message: 'Generated successfully',
-    });
-    vi.mocked(copilotApi.getCandidateLinkStatus).mockResolvedValue({
-      session_id: 'copilot-tech-session-123',
-      has_link: false,
-      status: 'NOT_GENERATED',
-      is_expired: false,
-      is_revoked: false,
-    });
-    vi.mocked(copilotApi.revokeCandidateLink).mockResolvedValue({
-      session_id: 'copilot-tech-session-123',
-      status: 'REVOKED',
-      message: 'Revoked successfully',
-    });
   });
 
-  it('1. Technical coding toggle defaults to disabled and configuration fields are hidden', async () => {
+  it('1. Technical coding toggle defaults to disabled and no manual coding fields are rendered', async () => {
     render(
       <MemoryRouter initialEntries={['/meeting-observer/new']}>
         <Routes>
@@ -84,12 +61,14 @@ describe('MeetingObserver Technical Coding Round Configuration', () => {
     expect(toggle).toBeInTheDocument();
     expect(toggle.checked).toBe(false);
 
-    // Configuration fields should not be present
     expect(screen.queryByTestId('technical-coding-fields')).toBeNull();
     expect(screen.queryByText(/Supported Languages/i)).toBeNull();
+    expect(screen.queryByLabelText(/Problem Difficulty/i)).toBeNull();
+    expect(screen.queryByLabelText(/Number of Questions/i)).toBeNull();
+    expect(screen.queryByLabelText(/Preferred Topics/i)).toBeNull();
   });
 
-  it('2. Checking the toggle reveals technical coding configuration fields with defaults', async () => {
+  it('2. Enabling the toggle does not display manual language, difficulty, count, duration, or topic fields', async () => {
     render(
       <MemoryRouter initialEntries={['/meeting-observer/new']}>
         <Routes>
@@ -106,43 +85,15 @@ describe('MeetingObserver Technical Coding Round Configuration', () => {
     fireEvent.click(toggle);
     expect(toggle.checked).toBe(true);
 
-    // Fields should now appear
-    expect(screen.getByTestId('technical-coding-fields')).toBeInTheDocument();
-    expect(screen.getByText(/Supported Languages/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Problem Difficulty/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Number of Questions/i)).toBeInTheDocument();
-
-    // Default values
-    const difficultySelect = screen.getByLabelText(/Problem Difficulty/i) as HTMLSelectElement;
-    expect(difficultySelect.value).toBe('medium');
-
-    const questionsInput = screen.getByLabelText(/Number of Questions/i) as HTMLInputElement;
-    expect(questionsInput.value).toBe('2');
-  });
-
-  it('3. Unchecking the toggle hides technical coding configuration fields', async () => {
-    render(
-      <MemoryRouter initialEntries={['/meeting-observer/new']}>
-        <Routes>
-          <Route path="/meeting-observer/new" element={<MeetingObserver />} />
-        </Routes>
-      </MemoryRouter>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Launch Meeting Observer/i)).toBeInTheDocument();
-    });
-
-    const toggle = screen.getByTestId('technical-coding-toggle') as HTMLInputElement;
-    fireEvent.click(toggle); // Enable
-    expect(screen.getByTestId('technical-coding-fields')).toBeInTheDocument();
-
-    fireEvent.click(toggle); // Disable
-    expect(toggle.checked).toBe(false);
     expect(screen.queryByTestId('technical-coding-fields')).toBeNull();
+    expect(screen.queryByText(/Supported Languages/i)).toBeNull();
+    expect(screen.queryByLabelText(/Problem Difficulty/i)).toBeNull();
+    expect(screen.queryByLabelText(/Number of Questions/i)).toBeNull();
+    expect(screen.queryByLabelText(/Coding Round Duration/i)).toBeNull();
+    expect(screen.queryByLabelText(/Preferred Topics/i)).toBeNull();
   });
 
-  it('4. Submits form with technical coding configuration when enabled', async () => {
+  it('3. Submits with technical_coding_enabled: true and zero manual coding configuration', async () => {
     render(
       <MemoryRouter initialEntries={['/meeting-observer/new']}>
         <Routes>
@@ -155,7 +106,6 @@ describe('MeetingObserver Technical Coding Round Configuration', () => {
       expect(screen.getByText(/Launch Meeting Observer/i)).toBeInTheDocument();
     });
 
-    // Fill standard mandatory fields
     fireEvent.change(screen.getByLabelText(/Microsoft Teams Meeting Link/i), {
       target: { value: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_test' },
     });
@@ -169,41 +119,18 @@ describe('MeetingObserver Technical Coding Round Configuration', () => {
       target: { value: 'Experienced in Python and JavaScript compilers and distributed databases.' },
     });
 
-    // Enable technical coding round
-    const toggle = screen.getByTestId('technical-coding-toggle');
-    fireEvent.click(toggle);
-
-    // Modify difficulty and topics
-    fireEvent.change(screen.getByLabelText(/Problem Difficulty/i), {
-      target: { value: 'hard' },
-    });
-    fireEvent.change(screen.getByLabelText(/Preferred Topics/i), {
-      target: { value: 'Trees, Graphs, Concurrency' },
-    });
-
-    // Submit
-    const submitBtn = screen.getByText(/Launch Meeting Observer/i);
-    fireEvent.click(submitBtn);
+    fireEvent.click(screen.getByTestId('technical-coding-toggle'));
+    fireEvent.click(screen.getByText(/Launch Meeting Observer/i));
 
     await waitFor(() => {
-      expect(copilotApi.startCopilot).toHaveBeenCalledWith(
-        expect.objectContaining({
-          candidate_name: 'Grace Hopper',
-          technical_coding_enabled: true,
-          technical_coding: expect.objectContaining({
-            enabled: true,
-            difficulty: 'hard',
-            number_of_questions: 2,
-            topics: ['Trees', 'Graphs', 'Concurrency'],
-          }),
-        })
-      );
+      expect(copilotApi.startCopilot).toHaveBeenCalledTimes(1);
     });
-
-    expect(mockNavigate).toHaveBeenCalledWith('/copilots/copilot-tech-session-123');
+    const payload = vi.mocked(copilotApi.startCopilot).mock.calls[0][0] as any;
+    expect(payload.technical_coding_enabled).toBe(true);
+    expect(payload.technical_coding).toBeUndefined();
   });
 
-  it('5. Existing interview creation submits with technical_coding_enabled: false when toggle is disabled', async () => {
+  it('4. Submits with technical_coding_enabled: false when toggle is disabled', async () => {
     render(
       <MemoryRouter initialEntries={['/meeting-observer/new']}>
         <Routes>
@@ -217,20 +144,19 @@ describe('MeetingObserver Technical Coding Round Configuration', () => {
     });
 
     fireEvent.change(screen.getByLabelText(/Microsoft Teams Meeting Link/i), {
-      target: { value: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_regular' },
+      target: { value: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_disabled' },
     });
     fireEvent.change(screen.getByLabelText(/Candidate Name/i), {
       target: { value: 'Alan Turing' },
     });
     fireEvent.change(screen.getByLabelText(/Job Description/i), {
-      target: { value: 'Systems Architect with extensive cryptography knowledge' },
+      target: { value: 'Senior Software Engineer' },
     });
     fireEvent.change(screen.getByLabelText(/Candidate Resume Content/i), {
-      target: { value: 'Theoretical computer science and cryptanalysis pioneer.' },
+      target: { value: 'Mathematics and computation systems.' },
     });
 
-    const submitBtn = screen.getByText(/Launch Meeting Observer/i);
-    fireEvent.click(submitBtn);
+    fireEvent.click(screen.getByText(/Launch Meeting Observer/i));
 
     await waitFor(() => {
       expect(copilotApi.startCopilot).toHaveBeenCalledWith(
@@ -240,119 +166,7 @@ describe('MeetingObserver Technical Coding Round Configuration', () => {
         })
       );
     });
-  });
-
-  it('6. Renders candidate access link panel when technical coding toggle is enabled', async () => {
-    render(
-      <MemoryRouter initialEntries={['/meeting-observer/new']}>
-        <Routes>
-          <Route path="/meeting-observer/new" element={<MeetingObserver />} />
-        </Routes>
-      </MemoryRouter>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Launch Meeting Observer/i)).toBeInTheDocument();
-    });
-
-    const toggle = screen.getByTestId('technical-coding-toggle') as HTMLInputElement;
-    fireEvent.click(toggle);
-
-    expect(screen.getByTestId('candidate-link-management-panel')).toBeInTheDocument();
-    expect(screen.getByText(/Candidate Temporary Access Link/i)).toBeInTheDocument();
-    expect(screen.getByTestId('generate-candidate-link-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('candidate-link-status-badge')).toHaveTextContent(/Not Generated/i);
-  });
-
-  it('7. Generates candidate link, displays the link, and shows Active badge', async () => {
-    render(
-      <MemoryRouter initialEntries={['/meeting-observer/new']}>
-        <Routes>
-          <Route path="/meeting-observer/new" element={<MeetingObserver />} />
-        </Routes>
-      </MemoryRouter>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Launch Meeting Observer/i)).toBeInTheDocument();
-    });
-
-    const toggle = screen.getByTestId('technical-coding-toggle');
-    fireEvent.click(toggle);
-
-    const generateBtn = screen.getByTestId('generate-candidate-link-btn');
-    fireEvent.click(generateBtn);
-
-    await waitFor(() => {
-      expect(copilotApi.generateCandidateLink).toHaveBeenCalled();
-      expect(screen.getByTestId('candidate-link-input')).toBeInTheDocument();
-      expect(screen.getByTestId('copy-candidate-link-btn')).toBeInTheDocument();
-      expect(screen.getByTestId('candidate-link-status-badge')).toHaveTextContent(/Active/i);
-    });
-  });
-
-  it('8. Copies candidate link to clipboard when Copy Link is clicked', async () => {
-    const writeTextMock = vi.fn().mockResolvedValue(undefined);
-    Object.assign(navigator, {
-      clipboard: {
-        writeText: writeTextMock,
-      },
-    });
-
-    render(
-      <MemoryRouter initialEntries={['/meeting-observer/new']}>
-        <Routes>
-          <Route path="/meeting-observer/new" element={<MeetingObserver />} />
-        </Routes>
-      </MemoryRouter>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Launch Meeting Observer/i)).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId('technical-coding-toggle'));
-    fireEvent.click(screen.getByTestId('generate-candidate-link-btn'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('copy-candidate-link-btn')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId('copy-candidate-link-btn'));
-
-    await waitFor(() => {
-      expect(writeTextMock).toHaveBeenCalled();
-      expect(screen.getByText(/Copied!/i)).toBeInTheDocument();
-    });
-  });
-
-  it('9. Revokes candidate link when Revoke button is clicked', async () => {
-    render(
-      <MemoryRouter initialEntries={['/meeting-observer/new']}>
-        <Routes>
-          <Route path="/meeting-observer/new" element={<MeetingObserver />} />
-        </Routes>
-      </MemoryRouter>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Launch Meeting Observer/i)).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId('technical-coding-toggle'));
-    fireEvent.click(screen.getByTestId('generate-candidate-link-btn'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('revoke-candidate-link-btn')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId('revoke-candidate-link-btn'));
-
-    await waitFor(() => {
-      expect(copilotApi.revokeCandidateLink).toHaveBeenCalled();
-      expect(screen.getByTestId('candidate-link-status-badge')).toHaveTextContent(/Revoked/i);
-      expect(screen.queryByTestId('candidate-link-input')).toBeNull();
-    });
+    const payload = vi.mocked(copilotApi.startCopilot).mock.calls[0][0] as any;
+    expect(payload.technical_coding).toBeUndefined();
   });
 });
-

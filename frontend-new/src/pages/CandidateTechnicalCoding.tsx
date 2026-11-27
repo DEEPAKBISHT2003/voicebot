@@ -45,10 +45,70 @@ const DEFAULT_PYTHON_STARTER = `# Write your Python solution below
 
 `;
 
-const DEFAULT_JS_STARTER = `// Write your JavaScript solution below
-// Available: Node.js / ES6+
+const EXECUTABLE_LANGUAGES = new Set(['python', 'javascript', 'java', 'csharp', 'typescript']);
+const QUERY_LANGUAGES = new Set(['sql', 'xquery']);
+const ALL_SUPPORTED_LANGUAGES = new Set([...EXECUTABLE_LANGUAGES, ...QUERY_LANGUAGES]);
+const ACCEPTED_SUBMISSION_STATUSES = new Set(['SUBMITTED', 'RUNNING_TESTS', 'GRADED']);
 
-`;
+const LANGUAGE_LABELS: Record<string, string> = {
+  python: 'PYTHON',
+  javascript: 'JAVASCRIPT',
+  java: 'JAVA',
+  csharp: 'C#',
+  typescript: 'TYPESCRIPT',
+  sql: 'SQL',
+  xquery: 'XQUERY',
+};
+
+const MONACO_LANGUAGE_MAP: Record<string, string> = {
+  python: 'python',
+  javascript: 'javascript',
+  java: 'java',
+  csharp: 'csharp',
+  typescript: 'typescript',
+  sql: 'sql',
+  xquery: 'xml',
+};
+
+const DEFAULT_STARTERS: Record<string, string> = {
+  python: DEFAULT_PYTHON_STARTER,
+  javascript: '// Write your JavaScript solution below\n',
+  java: 'public class Main {\n    public static void main(String[] args) {\n        // Write your Java solution below\n    }\n}\n',
+  csharp: 'using System;\n\npublic class Program {\n    public static void Main(string[] args) {\n        // Write your C# solution below\n    }\n}\n',
+  typescript: '// Write your TypeScript solution below\n',
+  sql: '-- Write your SQL query below\n',
+  xquery: '(: Write your XQuery expression below :)\n',
+};
+
+function resolveAvailableLanguages(
+  sessionData: CandidateValidationResponse | null,
+  question: CandidateQuestion | null | undefined
+): string[] {
+  const filterValid = (items: string[]) =>
+    Array.from(
+      new Set(
+        items
+          .map((l) => String(l || '').trim().toLowerCase())
+          .filter((l) => ALL_SUPPORTED_LANGUAGES.has(l))
+      )
+    );
+
+  if (question) {
+    if (Array.isArray(question.supported_languages) && question.supported_languages.length > 0) {
+      return filterValid(question.supported_languages);
+    }
+    if (question.programming_language) {
+      return filterValid(question.programming_language.split(','));
+    }
+    if (question.topic && ALL_SUPPORTED_LANGUAGES.has(question.topic.trim().toLowerCase())) {
+      return [question.topic.trim().toLowerCase()];
+    }
+  }
+
+  const sessExec = Array.isArray(sessionData?.languages) ? sessionData!.languages! : [];
+  const sessQuery = Array.isArray(sessionData?.query_languages) ? sessionData!.query_languages! : [];
+  return filterValid([...sessExec, ...sessQuery]);
+}
 
 // Phase 2.2.2: Session storage persistence for pending submission idempotency across page reloads
 interface PendingSubmissionData {
@@ -96,10 +156,10 @@ export const CandidateTechnicalCoding: React.FC = () => {
   const [state, setState] = useState<ValidationState>('LOADING');
   const [sessionData, setSessionData] = useState<CandidateValidationResponse | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
-  const [selectedLanguage, setSelectedLanguage] = useState<'python' | 'javascript'>('python');
+  const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null);
   // Per-question draft dictionary: ensures candidate code is preserved when switching questions
   const [draftsByQuestionId, setDraftsByQuestionId] = useState<
-    Record<string, { python: string; javascript: string }>
+    Record<string, Record<string, string>>
   >({});
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
@@ -130,6 +190,9 @@ export const CandidateTechnicalCoding: React.FC = () => {
     language: string;
     sourceCode: string;
   } | null>(null);
+  const prevQuestionIdRef = useRef<string | null>(null);
+  const activeQuestionIdRef = useRef<string | null>(null);
+  const activeQuestionRef = useRef<CandidateQuestion | null>(null);
 
   // Store active candidate token strictly in component memory (ref)
   const tokenRef = useRef<string | null>(null);
@@ -183,14 +246,16 @@ export const CandidateTechnicalCoding: React.FC = () => {
         if (!forceReset && prev[qid]) {
           return prev;
         }
-        const pyStarter = question.starter_code?.python || DEFAULT_PYTHON_STARTER;
-        const jsStarter = question.starter_code?.javascript || DEFAULT_JS_STARTER;
+        const initialDrafts: Record<string, string> = {};
+        const qLangs = resolveAvailableLanguages(null, question);
+        const langsToInit = qLangs.length > 0 ? qLangs : ['python', 'javascript'];
+        for (const lang of langsToInit) {
+          const starter = question.starter_code?.[lang] || DEFAULT_STARTERS[lang] || '';
+          initialDrafts[lang] = forceReset ? starter : prev[qid]?.[lang] ?? starter;
+        }
         return {
           ...prev,
-          [qid]: {
-            python: forceReset ? pyStarter : prev[qid]?.python || pyStarter,
-            javascript: forceReset ? jsStarter : prev[qid]?.javascript || jsStarter,
-          },
+          [qid]: initialDrafts,
         };
       });
     },
@@ -262,7 +327,10 @@ export const CandidateTechnicalCoding: React.FC = () => {
       try {
         const res = await validateCandidateToken(rawToken);
         if (res && res.valid) {
+          activeQuestionRef.current = res.question || null;
+          activeQuestionIdRef.current = res.question?.id ? String(res.question.id) : null;
           setSessionData(res);
+          setIsRoundPaused(res.status === 'PAUSED');
           setState('VALID');
           initializeDrafts(res.question);
           try {
@@ -296,19 +364,19 @@ export const CandidateTechnicalCoding: React.FC = () => {
           setState('RATE_LIMITED');
           setErrorDetail(detail || 'Too many attempts. Please try again later.');
         } else if (detail.toLowerCase().includes('expired')) {
-          try { sessionStorage.removeItem('candidate_tech_token'); } catch {}
+          try { sessionStorage.removeItem('candidate_tech_token'); } catch { }
           setState('EXPIRED');
           setErrorDetail(detail);
         } else if (detail.toLowerCase().includes('revoked')) {
-          try { sessionStorage.removeItem('candidate_tech_token'); } catch {}
+          try { sessionStorage.removeItem('candidate_tech_token'); } catch { }
           setState('REVOKED');
           setErrorDetail(detail);
         } else if (detail.toLowerCase().includes('no longer active') || detail.toLowerCase().includes('ended')) {
-          try { sessionStorage.removeItem('candidate_tech_token'); } catch {}
+          try { sessionStorage.removeItem('candidate_tech_token'); } catch { }
           setState('INELIGIBLE');
           setErrorDetail(detail);
         } else {
-          try { sessionStorage.removeItem('candidate_tech_token'); } catch {}
+          try { sessionStorage.removeItem('candidate_tech_token'); } catch { }
           setState('INVALID');
           setErrorDetail(detail || 'Invalid or unrecognizable access token');
         }
@@ -356,16 +424,29 @@ export const CandidateTechnicalCoding: React.FC = () => {
               setIsRoundPaused(true);
             } else if (msg.data?.status === 'COMPLETED') {
               setState('INELIGIBLE');
-              try { sessionStorage.removeItem('candidate_tech_token'); } catch {}
+              try { sessionStorage.removeItem('candidate_tech_token'); } catch { }
               savePendingSubmissionToStorage(null);
             }
             if (msg.data?.question) {
+              activeQuestionRef.current = msg.data.question;
+              activeQuestionIdRef.current = msg.data.question.id ? String(msg.data.question.id) : null;
               setSessionData((prev) => (prev ? { ...prev, question: msg.data.question } : null));
               initializeDrafts(msg.data.question);
             }
           } else if (msg.type === 'technical_coding.question_published') {
             const newQ = msg.data?.question ?? msg.data;
             if (newQ && newQ.id) {
+              const curPub = activeQuestionRef.current?.published_at;
+              const incPub = newQ.published_at;
+              if (curPub && incPub) {
+                const curTs = Date.parse(curPub);
+                const incTs = Date.parse(incPub);
+                if (!Number.isNaN(curTs) && !Number.isNaN(incTs) && incTs < curTs) {
+                  return;
+                }
+              }
+              activeQuestionRef.current = newQ;
+              activeQuestionIdRef.current = String(newQ.id);
               setSessionData((prev) => (prev ? { ...prev, question: newQ } : null));
               initializeDrafts(newQ);
               pendingSubmissionRef.current = null;
@@ -373,6 +454,8 @@ export const CandidateTechnicalCoding: React.FC = () => {
             }
           } else if (msg.type === 'technical_coding.question_updated') {
             const updatedQ = msg.data?.question !== undefined ? msg.data.question : msg.data;
+            activeQuestionRef.current = updatedQ || null;
+            activeQuestionIdRef.current = updatedQ?.id ? String(updatedQ.id) : null;
             setSessionData((prev) => (prev ? { ...prev, question: updatedQ } : null));
             if (updatedQ) {
               initializeDrafts(updatedQ);
@@ -390,7 +473,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
           } else if (msg.type === 'technical_coding.round_ended') {
             setState('INELIGIBLE');
             savePendingSubmissionToStorage(null);
-            try { sessionStorage.removeItem('candidate_tech_token'); } catch {}
+            try { sessionStorage.removeItem('candidate_tech_token'); } catch { }
           }
         } catch (e) {
           console.warn('[CandidateWS] Failed to parse message:', e);
@@ -426,7 +509,10 @@ export const CandidateTechnicalCoding: React.FC = () => {
     try {
       const res = await bootstrapCandidateWorkspace(token);
       if (res && res.valid) {
+        activeQuestionRef.current = res.question || null;
+        activeQuestionIdRef.current = res.question?.id ? String(res.question.id) : null;
         setSessionData(res);
+        setIsRoundPaused(res.status === 'PAUSED');
         if (res.question) {
           initializeDrafts(res.question);
         }
@@ -440,58 +526,97 @@ export const CandidateTechnicalCoding: React.FC = () => {
 
   const question = sessionData?.question;
   const activeQuestionId = question?.id ? String(question.id) : '__default__';
+  const isQuestionLocked = Boolean(
+    question?.is_submitted ||
+    (submissionResult && ACCEPTED_SUBMISSION_STATUSES.has(submissionResult.status))
+  );
+
+  useEffect(() => {
+    const currentId = question?.id ? String(question.id) : null;
+    if (prevQuestionIdRef.current && currentId && prevQuestionIdRef.current !== currentId) {
+      setExecutionResult(null);
+      setSubmissionResult(null);
+      setSubmissionError(null);
+      lastSubmittedPayloadRef.current = null;
+      pendingSubmissionRef.current = null;
+      savePendingSubmissionToStorage(null);
+    }
+    if (currentId) {
+      prevQuestionIdRef.current = currentId;
+    }
+  }, [question?.id]);
+  const availableLanguages = resolveAvailableLanguages(sessionData, question);
+  const activeLanguage =
+    selectedLanguage && availableLanguages.includes(selectedLanguage)
+      ? selectedLanguage
+      : availableLanguages[0] || null;
+  const isQueryLanguage = Boolean(activeLanguage && QUERY_LANGUAGES.has(activeLanguage));
+  const monacoLanguage = activeLanguage ? (MONACO_LANGUAGE_MAP[activeLanguage] || 'plaintext') : 'plaintext';
+
+  useEffect(() => {
+    if (activeLanguage !== selectedLanguage) {
+      setSelectedLanguage(activeLanguage);
+    }
+    if (isQueryLanguage && activeConsoleTab === 'stdin') {
+      setActiveConsoleTab('output');
+    }
+  }, [activeLanguage, selectedLanguage, isQueryLanguage, activeConsoleTab]);
 
   const getActiveCode = useCallback((): string => {
-    if (draftsByQuestionId[activeQuestionId] && draftsByQuestionId[activeQuestionId][selectedLanguage] !== undefined) {
-      return draftsByQuestionId[activeQuestionId][selectedLanguage];
+    if (!activeLanguage) return '';
+    if (draftsByQuestionId[activeQuestionId] && draftsByQuestionId[activeQuestionId][activeLanguage] !== undefined) {
+      return draftsByQuestionId[activeQuestionId][activeLanguage];
     }
-    return selectedLanguage === 'python'
-      ? question?.starter_code?.python || DEFAULT_PYTHON_STARTER
-      : question?.starter_code?.javascript || DEFAULT_JS_STARTER;
-  }, [draftsByQuestionId, activeQuestionId, selectedLanguage, question]);
+    return question?.starter_code?.[activeLanguage] || DEFAULT_STARTERS[activeLanguage] || '';
+  }, [draftsByQuestionId, activeQuestionId, activeLanguage, question]);
 
   // Editor code change handler: updates draft only for currently active question & language
   const handleCodeChange = (val?: string) => {
+    if (!activeLanguage) return;
     // Phase 2.2.1 & 2.2.2: Modifying code creates a new logical submission; invalidate any pending retry key
     pendingSubmissionRef.current = null;
     savePendingSubmissionToStorage(null);
     setDraftsByQuestionId((prev) => {
-      const existing = prev[activeQuestionId] || {
-        python: question?.starter_code?.python || DEFAULT_PYTHON_STARTER,
-        javascript: question?.starter_code?.javascript || DEFAULT_JS_STARTER,
-      };
+      const existing = prev[activeQuestionId] || {};
       return {
         ...prev,
         [activeQuestionId]: {
           ...existing,
-          [selectedLanguage]: val ?? '',
+          [activeLanguage]: val ?? '',
         },
       };
     });
   };
 
-  // Phase 4 & 5: Candidate code execution handler
+  // Phase 4 & 5: Candidate code execution handler (executable languages only)
   const handleRunCode = async () => {
     const token = tokenRef.current;
-    if (!token || isRunning || isRoundPaused) return;
+    if (!token || isRunning || isRoundPaused || isQuestionLocked || !activeLanguage || QUERY_LANGUAGES.has(activeLanguage)) return;
 
     const sourceCode = getActiveCode();
     if (!sourceCode || !sourceCode.trim()) {
       return;
     }
 
+    const requestQuestionId = activeQuestionIdRef.current || (question?.id ? String(question.id) : null);
     setIsRunning(true);
     setActiveConsoleTab('output');
 
     try {
       const res = await executeCandidateCode({
         token,
-        language: selectedLanguage,
+        language: activeLanguage,
         source_code: sourceCode,
         stdin,
       });
+      if (activeQuestionIdRef.current !== requestQuestionId) {
+        return;
+      }
       setExecutionResult(res);
     } catch (err: any) {
+      if (activeQuestionIdRef.current !== requestQuestionId) {
+        return;
+      }
       const status = err.response?.status;
       const detail = err.response?.data?.detail || err.message || 'Execution request failed';
       setExecutionResult({
@@ -516,7 +641,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
   // Phase 2.2 & 2.2.1: Candidate code submission handler
   const handleConfirmSubmit = async () => {
     const token = tokenRef.current;
-    if (!token || isSubmittingRef.current || isRoundPaused || !question?.id) return;
+    if (!token || isSubmittingRef.current || isRoundPaused || isQuestionLocked || !question?.id || !activeLanguage) return;
 
     const sourceCode = getActiveCode();
     if (!sourceCode || !sourceCode.trim()) {
@@ -528,7 +653,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
 
     const currentPayload = {
       questionId: String(question.id),
-      language: selectedLanguage,
+      language: activeLanguage,
       sourceCode,
     };
 
@@ -584,12 +709,18 @@ export const CandidateTechnicalCoding: React.FC = () => {
         source_code: currentPayload.sourceCode,
         idempotency_key: idempotencyKey,
       });
+      if (activeQuestionIdRef.current !== currentPayload.questionId) {
+        return;
+      }
       setSubmissionResult(res);
       setSubmissionError(null);
       lastSubmittedPayloadRef.current = currentPayload;
       pendingSubmissionRef.current = null; // Clean up pending retry key upon confirmed success
       savePendingSubmissionToStorage(null); // Phase 2.2.2: Clear persisted pending state
     } catch (err: any) {
+      if (activeQuestionIdRef.current !== currentPayload.questionId) {
+        return;
+      }
       // Keep pendingSubmissionRef.current and sessionStorage intact so retries of this submission reuse the same idempotency key
       const detail = err.response?.data?.detail || err.message || 'Code submission failed. Please try again.';
       setSubmissionError(typeof detail === 'string' ? detail : JSON.stringify(detail));
@@ -601,6 +732,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
 
   // Reset starter code for the active question & language
   const handleResetTemplate = () => {
+    if (!activeLanguage) return;
     pendingSubmissionRef.current = null;
     savePendingSubmissionToStorage(null);
     if (
@@ -609,15 +741,13 @@ export const CandidateTechnicalCoding: React.FC = () => {
       )
     ) {
       const starter =
-        selectedLanguage === 'python'
-          ? question?.starter_code?.python || DEFAULT_PYTHON_STARTER
-          : question?.starter_code?.javascript || DEFAULT_JS_STARTER;
+        question?.starter_code?.[activeLanguage] || DEFAULT_STARTERS[activeLanguage] || '';
 
       setDraftsByQuestionId((prev) => ({
         ...prev,
         [activeQuestionId]: {
-          ...(prev[activeQuestionId] || { python: '', javascript: '' }),
-          [selectedLanguage]: starter,
+          ...(prev[activeQuestionId] || {}),
+          [activeLanguage]: starter,
         },
       }));
     }
@@ -888,36 +1018,36 @@ export const CandidateTechnicalCoding: React.FC = () => {
                 {/* 2. Input and Expected Output Presentation */}
                 {(((question.input !== undefined && question.input !== null) || question.expected_input_format) ||
                   ((question.expected_output !== undefined && question.expected_output !== null) || question.expected_output_format)) && (
-                  <div data-testid="problem-io-format" className="space-y-4 pt-2 border-t border-slate-800/80">
-                    {/* Input */}
-                    {((question.input !== undefined && question.input !== null) || question.expected_input_format) && (
-                      <div data-testid="problem-input" className="space-y-1.5">
-                        <span className="text-slate-300 font-bold uppercase tracking-wider text-[11px] block">
-                          Input:
-                        </span>
-                        <pre className="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-indigo-300 overflow-x-auto whitespace-pre-wrap">
-                          {typeof (question.input ?? question.expected_input_format) === 'string'
-                            ? (question.input ?? question.expected_input_format)
-                            : JSON.stringify(question.input, null, 2)}
-                        </pre>
-                      </div>
-                    )}
+                    <div data-testid="problem-io-format" className="space-y-4 pt-2 border-t border-slate-800/80">
+                      {/* Input */}
+                      {((question.input !== undefined && question.input !== null) || question.expected_input_format) && (
+                        <div data-testid="problem-input" className="space-y-1.5">
+                          <span className="text-slate-300 font-bold uppercase tracking-wider text-[11px] block">
+                            Input:
+                          </span>
+                          <pre className="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-indigo-300 overflow-x-auto whitespace-pre-wrap">
+                            {typeof (question.input ?? question.expected_input_format) === 'string'
+                              ? (question.input ?? question.expected_input_format)
+                              : JSON.stringify(question.input, null, 2)}
+                          </pre>
+                        </div>
+                      )}
 
-                    {/* Expected Output */}
-                    {((question.expected_output !== undefined && question.expected_output !== null) || question.expected_output_format) && (
-                      <div data-testid="problem-expected-output" className="space-y-1.5">
-                        <span className="text-slate-300 font-bold uppercase tracking-wider text-[11px] block">
-                          Expected Output:
-                        </span>
-                        <pre className="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-emerald-300 overflow-x-auto whitespace-pre-wrap">
-                          {typeof (question.expected_output ?? question.expected_output_format) === 'string'
-                            ? (question.expected_output ?? question.expected_output_format)
-                            : JSON.stringify(question.expected_output, null, 2)}
-                        </pre>
-                      </div>
-                    )}
-                  </div>
-                )}
+                      {/* Expected Output */}
+                      {((question.expected_output !== undefined && question.expected_output !== null) || question.expected_output_format) && (
+                        <div data-testid="problem-expected-output" className="space-y-1.5">
+                          <span className="text-slate-300 font-bold uppercase tracking-wider text-[11px] block">
+                            Expected Output:
+                          </span>
+                          <pre className="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-emerald-300 overflow-x-auto whitespace-pre-wrap">
+                            {typeof (question.expected_output ?? question.expected_output_format) === 'string'
+                              ? (question.expected_output ?? question.expected_output_format)
+                              : JSON.stringify(question.expected_output, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                 {/* 3. Legacy Examples (if available for backward compatibility) */}
                 {question.examples && question.examples.length > 0 && (
@@ -1001,88 +1131,87 @@ export const CandidateTechnicalCoding: React.FC = () => {
           <div className="h-10 bg-[#252526] px-3 flex items-center justify-between border-b border-[#333333] shrink-0 text-xs">
             {/* Language Selector */}
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                data-testid="lang-select-python"
-                onClick={() => {
-                  pendingSubmissionRef.current = null;
-                  savePendingSubmissionToStorage(null);
-                  setSelectedLanguage('python');
-                }}
-                className={`px-3 py-1 text-xs font-mono font-semibold rounded-t transition-colors ${
-                  selectedLanguage === 'python'
+              {availableLanguages.map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  data-testid={`lang-select-${lang}`}
+                  onClick={() => {
+                    pendingSubmissionRef.current = null;
+                    savePendingSubmissionToStorage(null);
+                    setSelectedLanguage(lang);
+                  }}
+                  className={`px-3 py-1 text-xs font-mono font-semibold rounded-t transition-colors ${activeLanguage === lang
                     ? 'bg-[#1e1e1e] text-white border-b-2 border-indigo-500'
                     : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                PYTHON
-              </button>
-              <button
-                type="button"
-                data-testid="lang-select-javascript"
-                onClick={() => {
-                  pendingSubmissionRef.current = null;
-                  savePendingSubmissionToStorage(null);
-                  setSelectedLanguage('javascript');
-                }}
-                className={`px-3 py-1 text-xs font-mono font-semibold rounded-t transition-colors ${
-                  selectedLanguage === 'javascript'
-                    ? 'bg-[#1e1e1e] text-white border-b-2 border-indigo-500'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                JAVASCRIPT
-              </button>
+                    }`}
+                >
+                  {LANGUAGE_LABELS[lang] || lang.toUpperCase()}
+                </button>
+              ))}
             </div>
 
-            {/* Actions: Reset Template, Run Code (Disabled), Submit (Disabled) */}
+            {/* Actions: Reset Template, Run Code (Executable only), Submit */}
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleResetTemplate}
+                disabled={!activeLanguage || isQuestionLocked}
                 title="Reset code to initial starter template"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span className="hidden sm:inline">Reset</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleRunCode}
-                disabled={isRunning || isRoundPaused}
-                title={isRoundPaused ? 'Coding round is currently paused' : 'Run code against isolated execution sandbox'}
-                data-testid="run-code-btn"
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold shadow-sm transition-all ${
-                  isRunning || isRoundPaused
+              {!isQueryLanguage && activeLanguage && (
+                <button
+                  type="button"
+                  onClick={handleRunCode}
+                  disabled={isRunning || isRoundPaused || isQuestionLocked}
+                  title={
+                    isQuestionLocked
+                      ? 'Question already submitted and locked'
+                      : isRoundPaused
+                        ? 'Coding round is currently paused'
+                        : 'Run code against isolated execution sandbox'
+                  }
+                  data-testid="run-code-btn"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold shadow-sm transition-all ${isRunning || isRoundPaused || isQuestionLocked
                     ? 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-75'
                     : 'bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer active:scale-95'
-                }`}
-              >
-                {isRunning ? (
-                  <>
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    <span>Running...</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-3 w-3 fill-current" />
-                    <span>Run Code</span>
-                  </>
-                )}
-              </button>
+                    }`}
+                >
+                  {isRunning ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <span>Running...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3 w-3 fill-current" />
+                      <span>Run Code</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={() => setShowSubmitModal(true)}
-                disabled={isSubmitting || isRoundPaused || !question || !tokenRef.current}
-                title={isRoundPaused ? 'Coding round is currently paused' : 'Submit final code for evaluation'}
+                disabled={isSubmitting || isRoundPaused || isQuestionLocked || !question || !tokenRef.current || !activeLanguage}
+                title={
+                  isQuestionLocked
+                    ? 'Question already submitted and locked'
+                    : isRoundPaused
+                      ? 'Coding round is currently paused'
+                      : 'Submit final code for evaluation'
+                }
                 data-testid="submit-code-btn"
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold shadow-sm transition-all ${
-                  isSubmitting || isRoundPaused || !question || !tokenRef.current
-                    ? 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-75'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer active:scale-95'
-                }`}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold shadow-sm transition-all ${isSubmitting || isRoundPaused || isQuestionLocked || !question || !tokenRef.current || !activeLanguage
+                  ? 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-75'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer active:scale-95'
+                  }`}
               >
                 {isSubmitting ? (
                   <>
@@ -1092,12 +1221,34 @@ export const CandidateTechnicalCoding: React.FC = () => {
                 ) : (
                   <>
                     <Send className="h-3 w-3" />
-                    <span>Submit</span>
+                    <span>{isQuestionLocked ? 'Submitted' : 'Submit'}</span>
                   </>
                 )}
               </button>
             </div>
           </div>
+
+          {isQuestionLocked && (
+            <div
+              data-testid="question-submitted-lock-banner"
+              className="bg-emerald-950/70 border-b border-emerald-700 text-emerald-200 px-4 py-2 text-xs font-semibold flex items-center gap-2 shrink-0"
+            >
+              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+              <span>
+                Solution submitted. This question is locked until the interviewer releases the next question.
+              </span>
+            </div>
+          )}
+
+          {question && availableLanguages.length === 0 && (
+            <div
+              data-testid="unsupported-language-banner"
+              className="bg-rose-950/80 border-b border-rose-700 text-rose-200 px-4 py-2 text-xs font-semibold flex items-center gap-2 shrink-0"
+            >
+              <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
+              <span>No supported programming or query language is configured for this question.</span>
+            </div>
+          )}
 
           {/* Round Paused Banner (Phase 5) */}
           {isRoundPaused && (
@@ -1119,7 +1270,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
           <div data-testid="monaco-editor-container" className="flex-1 w-full min-h-[220px] md:min-h-0 relative">
             <Editor
               height="100%"
-              language={selectedLanguage}
+              language={monacoLanguage}
               value={getActiveCode()}
               theme="vs-dark"
               onChange={handleCodeChange}
@@ -1136,7 +1287,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
                 automaticLayout: true,
                 scrollBeyondLastLine: false,
                 wordWrap: 'on',
-                tabSize: selectedLanguage === 'python' ? 4 : 2,
+                tabSize: activeLanguage === 'python' || activeLanguage === 'java' || activeLanguage === 'csharp' ? 4 : 2,
                 cursorBlinking: 'smooth',
                 renderLineHighlight: 'all',
               }}
@@ -1152,56 +1303,54 @@ export const CandidateTechnicalCoding: React.FC = () => {
                   type="button"
                   data-testid="tab-console-output"
                   onClick={() => setActiveConsoleTab('output')}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-t transition-colors ${
-                    activeConsoleTab === 'output'
-                      ? 'bg-[#181818] text-white border-b-2 border-indigo-500 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-t transition-colors ${activeConsoleTab === 'output'
+                    ? 'bg-[#181818] text-white border-b-2 border-indigo-500 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                    }`}
                 >
                   <Terminal className="h-3 w-3" />
                   <span>Output</span>
                   {executionResult && (
                     <span
                       data-testid="execution-status-badge"
-                      className={`text-[9px] px-1.5 py-0.2 rounded font-bold uppercase ${
-                        executionResult.status === 'ACCEPTED'
-                          ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                          : executionResult.status === 'SERVICE_UNAVAILABLE'
+                      className={`text-[9px] px-1.5 py-0.2 rounded font-bold uppercase ${executionResult.status === 'ACCEPTED'
+                        ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
+                        : executionResult.status === 'SERVICE_UNAVAILABLE'
                           ? 'bg-slate-800 text-slate-300 border border-slate-700'
                           : 'bg-rose-950 text-rose-400 border border-rose-800'
-                      }`}
+                        }`}
                     >
                       {executionResult.status}
                     </span>
                   )}
                 </button>
 
-                <button
-                  type="button"
-                  data-testid="tab-console-stdin"
-                  onClick={() => setActiveConsoleTab('stdin')}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-t transition-colors ${
-                    activeConsoleTab === 'stdin'
+                {!isQueryLanguage && (
+                  <button
+                    type="button"
+                    data-testid="tab-console-stdin"
+                    onClick={() => setActiveConsoleTab('stdin')}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-t transition-colors ${activeConsoleTab === 'stdin'
                       ? 'bg-[#181818] text-white border-b-2 border-indigo-500 font-semibold'
                       : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Sliders className="h-3 w-3" />
-                  <span>Input (stdin)</span>
-                  {stdin.trim().length > 0 && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
-                  )}
-                </button>
+                      }`}
+                  >
+                    <Sliders className="h-3 w-3" />
+                    <span>Input (stdin)</span>
+                    {stdin.trim().length > 0 && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
+                    )}
+                  </button>
+                )}
 
                 <button
                   type="button"
                   data-testid="tab-console-submission"
                   onClick={() => setActiveConsoleTab('submission')}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-t transition-colors ${
-                    activeConsoleTab === 'submission'
-                      ? 'bg-[#181818] text-white border-b-2 border-emerald-500 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-t transition-colors ${activeConsoleTab === 'submission'
+                    ? 'bg-[#181818] text-white border-b-2 border-emerald-500 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                    }`}
                 >
                   <Send className="h-3 w-3" />
                   <span>Submission</span>
@@ -1367,13 +1516,12 @@ export const CandidateTechnicalCoding: React.FC = () => {
                             </span>
                             <span
                               data-testid="submission-status-badge"
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
-                                submissionResult.grading_status === 'PASSED'
-                                  ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                                  : submissionResult.grading_status === 'PARTIAL'
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${submissionResult.grading_status === 'PASSED'
+                                ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
+                                : submissionResult.grading_status === 'PARTIAL'
                                   ? 'bg-amber-950 text-amber-400 border border-amber-800'
                                   : 'bg-rose-950 text-rose-400 border border-rose-800'
-                              }`}
+                                }`}
                             >
                               {submissionResult.grading_status || 'GRADED'}
                             </span>
@@ -1422,9 +1570,9 @@ export const CandidateTechnicalCoding: React.FC = () => {
           {/* Editor Status Footer Bar */}
           <footer className="h-6 bg-[#007acc] text-white px-3 flex items-center justify-between text-[11px] font-mono shrink-0 select-none">
             <div className="flex items-center gap-3">
-              <span>{selectedLanguage === 'python' ? 'Python 3' : 'JavaScript (ES6+)'}</span>
+              <span>{activeLanguage ? (LANGUAGE_LABELS[activeLanguage] || activeLanguage.toUpperCase()) : 'UNCONFIGURED'}</span>
               <span className="hidden sm:inline">UTF-8</span>
-              <span className="hidden sm:inline">Spaces: {selectedLanguage === 'python' ? '4' : '2'}</span>
+              <span className="hidden sm:inline">Spaces: {activeLanguage === 'python' || activeLanguage === 'java' || activeLanguage === 'csharp' ? '4' : '2'}</span>
             </div>
             <div className="flex items-center gap-2">
               <span className="opacity-90">Draft in local memory</span>

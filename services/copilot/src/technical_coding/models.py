@@ -5,6 +5,7 @@ from services.copilot.src.technical_coding.constants import (
     TechnicalSessionStatus,
     SubmissionStatus,
     EvaluationStatus,
+    GenerationBatchStatus,
 )
 
 
@@ -205,3 +206,37 @@ class TechnicalCodingEvaluationModel(Model):
 
     class Meta:
         table = "technical_coding_evaluations"
+
+
+class TechnicalCodingGenerationBatchModel(Model):
+    """
+    Tracks idempotent, lease-fenced per-topic question generation batches across workers.
+    Guarantees multi-worker concurrency safety and partial-failure resumability.
+    """
+    id = fields.UUIDField(primary_key=True, default=uuid.uuid4)
+    technical_session = fields.ForeignKeyField(
+        "models.TechnicalCodingSessionModel",
+        related_name="generation_batches",
+        db_constraint=False,
+        on_delete=fields.CASCADE,
+    )
+    idempotency_key = fields.CharField(max_length=128, db_index=True)
+    payload_hash = fields.CharField(max_length=64, db_index=True)
+    selected_topics = fields.JSONField(default=list)
+    completed_topics = fields.JSONField(default=list)
+    question_ids = fields.JSONField(default=list)
+    status = fields.CharField(
+        max_length=32,
+        default=GenerationBatchStatus.PENDING.value,
+        db_index=True,
+    )
+    lease_token = fields.CharField(max_length=64, null=True)
+    lease_expires_at = fields.DatetimeField(null=True)
+    error_message = fields.TextField(null=True)
+    created_at = fields.DatetimeField(auto_now_add=True)
+    updated_at = fields.DatetimeField(auto_now=True)
+    completed_at = fields.DatetimeField(null=True)
+
+    class Meta:
+        table = "technical_coding_generation_batches"
+        unique_together = (("technical_session", "idempotency_key"),)

@@ -18,13 +18,23 @@ class CodingDifficulty(str, Enum):
     """Supported problem difficulty levels."""
     EASY = "easy"
     MEDIUM = "medium"
+    MODERATELY_DIFFICULT = "moderately_difficult"
     HARD = "hard"
 
 
 class ProgrammingLanguage(str, Enum):
-    """Supported programming languages for Technical Coding Round."""
+    """Supported executable programming languages for Technical Coding Round."""
     PYTHON = "python"
     JAVASCRIPT = "javascript"
+    JAVA = "java"
+    CSHARP = "csharp"
+    TYPESCRIPT = "typescript"
+
+
+class QueryLanguage(str, Enum):
+    """Submit-only query-writing languages (never executed via Piston)."""
+    SQL = "sql"
+    XQUERY = "xquery"
 
 
 class QuestionStatus(str, Enum):
@@ -61,6 +71,18 @@ class ExecutionStatus(str, Enum):
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     ERROR = "ERROR"
+
+
+class GenerationBatchStatus(str, Enum):
+    """Lifecycle states for an idempotent per-topic question generation batch."""
+    PENDING = "PENDING"
+    PARTIAL = "PARTIAL"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+STALE_GENERATION_BATCH_SECONDS = 120
+LEASE_RENEWAL_INTERVAL_SECONDS = 30
 
 
 class GradingStatus(str, Enum):
@@ -112,8 +134,10 @@ STANDARD_CODING_TOPICS = [
 DEFAULT_LANGUAGES = [ProgrammingLanguage.PYTHON.value, ProgrammingLanguage.JAVASCRIPT.value]
 DEFAULT_DIFFICULTY = CodingDifficulty.MEDIUM.value
 DEFAULT_NUMBER_OF_QUESTIONS = 2
+DEFAULT_QUESTIONS_PER_TOPIC = 2
+DEFAULT_CANDIDATE_LINK_EXPIRY_MINUTES = 75
 MIN_QUESTIONS = 1
-MAX_QUESTIONS = 5
+MAX_QUESTIONS = 20
 DEFAULT_DURATION_MINUTES = 45
 STALE_SUBMISSION_TIMEOUT_SECONDS = 60
 

@@ -4,11 +4,14 @@ from services.copilot.src.technical_coding.constants import (
     DEFAULT_LANGUAGES,
     DEFAULT_DIFFICULTY,
     DEFAULT_NUMBER_OF_QUESTIONS,
+    DEFAULT_QUESTIONS_PER_TOPIC,
+    DEFAULT_CANDIDATE_LINK_EXPIRY_MINUTES,
     MIN_QUESTIONS,
     MAX_QUESTIONS,
     DEFAULT_DURATION_MINUTES,
     CodingDifficulty,
     ProgrammingLanguage,
+    QueryLanguage,
     TechnicalSessionStatus,
     QuestionStatus,
     RoundControlAction,
@@ -29,6 +32,14 @@ class TechnicalCodingConfig(BaseModel):
     All fields provide production defaults and strict validation.
     """
     enabled: bool = Field(default=False, description="Whether the technical coding round is enabled")
+    jd_derived: bool = Field(
+        default=False,
+        description="Whether configuration was derived automatically from JD"
+    )
+    query_languages: Optional[List[str]] = Field(
+        default=None,
+        description="JD-derived query languages (e.g., sql, xquery)"
+    )
     languages: List[str] = Field(
         default_factory=lambda: list(DEFAULT_LANGUAGES),
         description="Supported programming languages for this session"
@@ -47,6 +58,24 @@ class TechnicalCodingConfig(BaseModel):
         default=None,
         description="Optional preferred topics/skills (e.g., Arrays, Dynamic Programming)"
     )
+    original_technologies: Optional[List[str]] = Field(
+        default=None,
+        description="Original JD technology terminology preserved as question context"
+    )
+    non_coding_skills: Optional[List[str]] = Field(
+        default=None,
+        description="Non-coding/infrastructure JD skills excluded from coding question generation"
+    )
+    jd_experience_years: Optional[float] = Field(
+        default=None,
+        description="Experience requirement extracted from JD (never resume)"
+    )
+    questions_per_topic: int = Field(
+        default=DEFAULT_QUESTIONS_PER_TOPIC,
+        ge=1,
+        le=5,
+        description="Default number of questions per identified coding topic"
+    )
     duration_minutes: Optional[int] = Field(
         default=None,
         ge=5,
@@ -62,9 +91,27 @@ class TechnicalCodingConfig(BaseModel):
             raise ValueError(f"Invalid difficulty '{v}'. Allowed: {sorted(allowed)}")
         return clean
 
+    @validator("query_languages", pre=True)
+    def validate_query_languages(cls, v):
+        if v is None:
+            return None
+        allowed_query = {"sql", "xquery"}
+        cleaned: List[str] = []
+        for lang in v:
+            c = (lang or "").lower().strip()
+            if c not in allowed_query:
+                raise ValueError(f"Unsupported query language '{lang}'. Supported: {sorted(allowed_query)}")
+            if c not in cleaned:
+                cleaned.append(c)
+        return cleaned
+
     @validator("languages")
-    def validate_languages(cls, v: List[str]) -> List[str]:
+    def validate_languages(cls, v: List[str], values: Dict[str, Any]) -> List[str]:
+        q_langs = values.get("query_languages") or []
+        is_jd_derived = bool(values.get("jd_derived"))
         if not v:
+            if q_langs or is_jd_derived:
+                return []
             raise ValueError("At least one programming language must be selected")
         allowed = {l.value for l in ProgrammingLanguage}
         cleaned: List[str] = []
@@ -103,10 +150,10 @@ class TechnicalCodingSessionResponse(BaseModel):
 class CandidateLinkGenerationRequest(BaseModel):
     """Interviewer request to generate or regenerate a candidate link."""
     duration_minutes: Optional[int] = Field(
-        default=120,
+        default=DEFAULT_CANDIDATE_LINK_EXPIRY_MINUTES,
         ge=15,
         le=4320,
-        description="Duration in minutes until candidate link expires (default 120 = 2 hours, max 72 hours)"
+        description="Duration in minutes until candidate link expires (default 75 minutes, max 72 hours)"
     )
     expiry_hours: Optional[int] = Field(
         default=None,
@@ -165,7 +212,12 @@ class CandidateQuestionResponse(BaseModel):
     expected_input_format: Optional[str] = None
     expected_output_format: Optional[str] = None
     starter_code: Optional[Dict[str, str]] = None
+    programming_language: Optional[str] = None
+    supported_languages: Optional[List[str]] = None
     published_at: Optional[str] = None
+    is_submitted: bool = False
+    submitted_at: Optional[str] = None
+    submission_status: Optional[str] = None
 
 
 class CandidateTokenValidationResponse(BaseModel):
@@ -175,6 +227,7 @@ class CandidateTokenValidationResponse(BaseModel):
     session_id: Optional[str] = None
     candidate_name: Optional[str] = None
     languages: Optional[List[str]] = None
+    query_languages: Optional[List[str]] = None
     duration_minutes: Optional[int] = None
     started_at: Optional[str] = None
     expires_at: Optional[str] = None
@@ -209,7 +262,7 @@ class AIGeneratedQuestion(BaseModel):
     expected_output: Optional[Any] = Field(default=None, description="Expected output data")
     difficulty: Optional[str] = None
     topic: Optional[str] = None
-    supported_languages: List[str] = Field(default_factory=lambda: ["python", "javascript"])
+    supported_languages: List[str] = Field(default_factory=list)
     input_format: Optional[str] = None
     output_format: Optional[str] = None
     constraints: List[str] = Field(default_factory=list)
@@ -230,11 +283,12 @@ class AIGeneratedQuestionBatch(BaseModel):
 
 class QuestionGenerationRequest(BaseModel):
     """Interviewer request to generate technical questions."""
-    difficulty: Optional[str] = Field(default=None, description="Override difficulty: easy, medium, hard")
-    topics: Optional[List[str]] = Field(default=None, description="Specific topics/skills to emphasize")
-    number_of_questions: Optional[int] = Field(default=None, ge=1, le=5, description="Number of questions (1-5)")
-    languages: Optional[List[str]] = Field(default=None, description="Target languages (python, javascript)")
-    custom_instructions: Optional[str] = Field(default=None, max_length=1000, description="Optional interviewer guidance")
+    difficulty: Optional[str] = Field(default=None, description="Deprecated: ignored; difficulty is derived from JD")
+    topics: Optional[List[str]] = Field(default=None, description="Specific JD-derived topics/skills to generate (2 questions each)")
+    number_of_questions: Optional[int] = Field(default=None, ge=1, le=20, description="Deprecated: ignored; 2 questions per selected topic")
+    languages: Optional[List[str]] = Field(default=None, description="Deprecated: ignored; derived from JD")
+    custom_instructions: Optional[str] = Field(default=None, max_length=1000, description="Deprecated: ignored for JD-only enforcement")
+    idempotency_key: Optional[str] = Field(default=None, max_length=128, description="Client-generated idempotency key for batch generation")
 
 
 class InterviewerQuestionResponse(BaseModel):
@@ -324,7 +378,7 @@ class CandidateSubmissionRequest(BaseModel):
     """
     token: str = Field(..., min_length=16, max_length=256, description="Candidate access token")
     question_id: Optional[str] = Field(default=None, description="Optional question ID. If omitted, uses active published question.")
-    language: str = Field(..., description="Programming language: python or javascript")
+    language: str = Field(..., description="Programming language")
     source_code: str = Field(..., max_length=MAX_SOURCE_CODE_BYTES, description="Candidate source code (max 50KB)")
     idempotency_key: Optional[str] = Field(default=None, max_length=128, description="Optional idempotency key for safe client retries")
     execution_contract: Optional[str] = Field(default="function", description="Execution contract: 'function' or 'stdio'")
@@ -332,7 +386,7 @@ class CandidateSubmissionRequest(BaseModel):
     @validator("language")
     def validate_language(cls, v: str) -> str:
         clean = (v or "").lower().strip()
-        allowed = {ProgrammingLanguage.PYTHON.value, ProgrammingLanguage.JAVASCRIPT.value}
+        allowed = {lang.value for lang in ProgrammingLanguage} | {q.value for q in QueryLanguage}
         if clean not in allowed:
             raise ValueError(f"Unsupported programming language '{v}'. Allowed: {sorted(allowed)}")
         return clean

@@ -13,14 +13,14 @@ class CandidateCodeExecutionRequest(BaseModel):
     Authenticated via candidate temporary access token.
     """
     token: str = Field(..., min_length=16, max_length=256, description="Candidate access token")
-    language: str = Field(..., description="Programming language: python or javascript")
+    language: str = Field(..., description="Executable programming language: python, javascript, java, csharp, or typescript")
     source_code: str = Field(..., max_length=MAX_SOURCE_CODE_BYTES, description="Candidate source code (max 50KB)")
     stdin: Optional[str] = Field(default="", max_length=MAX_STDIN_BYTES, description="Optional standard input (max 10KB)")
 
     @validator("language")
     def validate_language(cls, v: str) -> str:
         clean = (v or "").lower().strip()
-        allowed = {ProgrammingLanguage.PYTHON.value, ProgrammingLanguage.JAVASCRIPT.value}
+        allowed = {lang.value for lang in ProgrammingLanguage}
         if clean not in allowed:
             raise ValueError(f"Unsupported programming language '{v}'. Allowed: {sorted(allowed)}")
         return clean

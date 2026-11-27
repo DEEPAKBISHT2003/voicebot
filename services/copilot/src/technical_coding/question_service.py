@@ -1,21 +1,34 @@
+import asyncio
+import hashlib
+import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any, Tuple, Union
 from loguru import logger
 from fastapi import HTTPException
 from tortoise.transactions import in_transaction
+from tortoise.exceptions import ConfigurationError, IntegrityError
 
 from services.copilot.src.models.copilot import CopilotSessionModel
 from services.copilot.src.technical_coding.models import (
     TechnicalCodingQuestionModel,
     TechnicalCodingSessionModel,
+    TechnicalCodingGenerationBatchModel,
 )
 from services.copilot.src.technical_coding.constants import (
     TechnicalSessionStatus,
     QuestionStatus,
     RoundControlAction,
     CodingDifficulty,
+    ProgrammingLanguage,
+    GenerationBatchStatus,
+    DEFAULT_QUESTIONS_PER_TOPIC,
+    DEFAULT_LANGUAGES,
+    MAX_QUESTIONS,
+    STALE_GENERATION_BATCH_SECONDS,
+    LEASE_RENEWAL_INTERVAL_SECONDS,
 )
+from services.copilot.src.technical_coding.session_service import TechnicalSessionService
 from services.copilot.src.technical_coding.schemas import (
     QuestionGenerationRequest,
     QuestionUpdateRequest,
@@ -28,6 +41,10 @@ from services.copilot.src.technical_coding.question_validator import (
 )
 from services.copilot.src.technical_coding.ai_question_generator import ai_question_generator
 from services.copilot.src.technical_coding.ws_manager import technical_ws_manager
+
+
+class _LeaseLostError(Exception):
+    """Internal signal raised when a worker's batch lease expired or was replaced."""
 
 
 class TechnicalQuestionService:
@@ -64,7 +81,63 @@ class TechnicalQuestionService:
         ).order_by("-published_at", "question_number").first()
 
     @staticmethod
-    def sanitize_question_for_candidate(q: Optional[TechnicalCodingQuestionModel]) -> Optional[Dict[str, Any]]:
+    def resolve_allowed_languages_for_question(
+        q: TechnicalCodingQuestionModel,
+        session_config: Optional[Dict[str, Any]] = None,
+    ) -> List[str]:
+        """
+        Determines the canonical allowed language(s) for a question.
+        When a question is assigned to a specific language topic (e.g. 'java', 'python', 'sql'),
+        that single language is strictly enforced regardless of default supported_languages.
+        """
+        known_langs = {l.value for l in ProgrammingLanguage} | {"sql", "xquery"}
+        topic_clean = (getattr(q, "topic", None) or "").strip().lower()
+        if topic_clean in known_langs:
+            return [topic_clean]
+
+        raw_data = getattr(q, "question_data", None) or {}
+        if not isinstance(raw_data, dict):
+            raw_data = {}
+
+        candidates: List[str] = []
+        raw_supported = raw_data.get("supported_languages")
+        if isinstance(raw_supported, list):
+            candidates.extend(str(l).strip().lower() for l in raw_supported if str(l).strip())
+        elif getattr(q, "programming_language", None):
+            candidates.extend(
+                p.strip().lower()
+                for p in str(q.programming_language).split(",")
+                if p.strip()
+            )
+
+        cleaned = list(dict.fromkeys(c for c in candidates if c in known_langs))
+        if session_config and isinstance(session_config, dict):
+            sess_allowed = {
+                str(l).strip().lower()
+                for l in [
+                    *(session_config.get("languages") or []),
+                    *(session_config.get("query_languages") or []),
+                ]
+                if str(l).strip()
+            }
+            if sess_allowed:
+                intersected = [c for c in cleaned if c in sess_allowed]
+                if intersected:
+                    return intersected
+                return list(dict.fromkeys(
+                    str(l).strip().lower()
+                    for l in (session_config.get("languages") or session_config.get("query_languages") or [])
+                    if str(l).strip()
+                ))
+
+        return cleaned
+
+    @staticmethod
+    def sanitize_question_for_candidate(
+        q: Optional[TechnicalCodingQuestionModel],
+        session_config: Optional[Dict[str, Any]] = None,
+        accepted_submission: Optional[Any] = None,
+    ) -> Optional[Dict[str, Any]]:
         """
         Transforms a TechnicalCodingQuestionModel into a sanitized candidate-safe dictionary.
         Strictly strips hidden test cases, internal scoring, solutions, and internal metadata.
@@ -103,6 +176,8 @@ class TechnicalQuestionService:
         else:
             clean_starter = {}
 
+        allowed_langs = TechnicalQuestionService.resolve_allowed_languages_for_question(q, session_config=session_config)
+
         return {
             "id": str(q.id),
             "question_number": int(q.question_number),
@@ -117,7 +192,20 @@ class TechnicalQuestionService:
             "expected_input_format": str(raw_data["expected_input_format"]) if raw_data.get("expected_input_format") else None,
             "expected_output_format": str(raw_data["expected_output_format"]) if raw_data.get("expected_output_format") else None,
             "starter_code": clean_starter if clean_starter else None,
+            "programming_language": allowed_langs[0] if len(allowed_langs) == 1 else (str(q.programming_language) if q.programming_language else None),
+            "supported_languages": allowed_langs,
             "published_at": q.published_at.isoformat() if q.published_at else None,
+            "is_submitted": bool(accepted_submission),
+            "submitted_at": (
+                accepted_submission.submitted_at.isoformat()
+                if accepted_submission and getattr(accepted_submission, "submitted_at", None)
+                else None
+            ),
+            "submission_status": (
+                str(accepted_submission.status)
+                if accepted_submission and getattr(accepted_submission, "status", None)
+                else None
+            ),
         }
 
     @staticmethod
@@ -141,7 +229,7 @@ class TechnicalQuestionService:
             "difficulty": str(q.difficulty),
             "topic": str(q.topic) if q.topic else None,
             "status": str(q.status),
-            "supported_languages": raw_data.get("supported_languages") or ["python", "javascript"],
+            "supported_languages": TechnicalQuestionService.resolve_allowed_languages_for_question(q),
             "input_format": raw_data.get("input_format") or raw_data.get("expected_input_format"),
             "output_format": raw_data.get("output_format") or raw_data.get("expected_output_format"),
             "constraints": raw_data.get("constraints") or [],
@@ -157,17 +245,299 @@ class TechnicalQuestionService:
             "published_at": q.published_at.isoformat() if q.published_at else None,
         }
 
+    @staticmethod
+    def _compute_topics_payload_hash(selected_topics: List[str]) -> str:
+        canonical = sorted(set(selected_topics))
+        raw = json.dumps({"topics": canonical}, sort_keys=True)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _deduplicate_title(title: str, existing_titles_lower: set) -> str:
+        clean = (title or "").strip()
+        if clean.lower() not in existing_titles_lower:
+            existing_titles_lower.add(clean.lower())
+            return clean
+        suffix_idx = 1
+        while True:
+            candidate = f"{clean} (Variation)" if suffix_idx == 1 else f"{clean} (Variation {suffix_idx})"
+            if candidate.lower() not in existing_titles_lower:
+                existing_titles_lower.add(candidate.lower())
+                return candidate
+            suffix_idx += 1
+
+    @classmethod
+    async def _claim_or_resume_batch(
+        cls,
+        tech_session_id: uuid.UUID,
+        idem_key: str,
+        payload_hash: str,
+        selected_topics: List[str],
+    ) -> Tuple[TechnicalCodingGenerationBatchModel, Optional[str], bool]:
+        async def _inner(conn=None, allow_create: bool = True):
+            now = datetime.now(timezone.utc)
+            q = TechnicalCodingGenerationBatchModel.filter(
+                technical_session_id=tech_session_id,
+                idempotency_key=idem_key,
+            )
+            if conn is not None:
+                q = q.select_for_update().using_db(conn)
+            batch = await q.first()
+
+            if batch is not None:
+                if batch.payload_hash != payload_hash:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Idempotency key already used with different selected topics.",
+                    )
+                if batch.status == GenerationBatchStatus.COMPLETED.value:
+                    return batch, None, True
+                if (
+                    batch.status == GenerationBatchStatus.PENDING.value
+                    and batch.lease_expires_at is not None
+                    and batch.lease_expires_at > now
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Question generation batch is already in progress.",
+                    )
+                lease_token = str(uuid.uuid4())
+                batch.status = GenerationBatchStatus.PENDING.value
+                batch.lease_token = lease_token
+                batch.lease_expires_at = now + timedelta(seconds=STALE_GENERATION_BATCH_SECONDS)
+                batch.error_message = None
+                await batch.save(**({"using_db": conn} if conn is not None else {}))
+                return batch, lease_token, False
+
+            if not allow_create:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Question generation batch creation conflicted; please retry.",
+                )
+
+            lease_token = str(uuid.uuid4())
+            batch = await TechnicalCodingGenerationBatchModel.create(
+                technical_session_id=tech_session_id,
+                idempotency_key=idem_key,
+                payload_hash=payload_hash,
+                selected_topics=selected_topics,
+                completed_topics=[],
+                question_ids=[],
+                status=GenerationBatchStatus.PENDING.value,
+                lease_token=lease_token,
+                lease_expires_at=now + timedelta(seconds=STALE_GENERATION_BATCH_SECONDS),
+                **({"using_db": conn} if conn is not None else {}),
+            )
+            return batch, lease_token, False
+
+        async def _run_txn(allow_create: bool = True):
+            try:
+                async with in_transaction() as conn:
+                    return await _inner(conn=conn, allow_create=allow_create)
+            except (ConfigurationError, RuntimeError, AttributeError):
+                return await _inner(conn=None, allow_create=allow_create)
+
+        try:
+            return await _run_txn(allow_create=True)
+        except IntegrityError:
+            # Transaction has exited and rolled back; perform fallback lookup in a fresh transaction
+            return await _run_txn(allow_create=False)
+
+    @staticmethod
+    async def _lease_heartbeat(
+        batch_id: uuid.UUID,
+        lease_token: str,
+        stop_event: asyncio.Event,
+    ) -> None:
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=LEASE_RENEWAL_INTERVAL_SECONDS)
+                break
+            except asyncio.TimeoutError:
+                pass
+
+            now = datetime.now(timezone.utc)
+            try:
+                updated = await TechnicalCodingGenerationBatchModel.filter(
+                    id=batch_id,
+                    lease_token=lease_token,
+                    status=GenerationBatchStatus.PENDING.value,
+                    lease_expires_at__gt=now,
+                ).update(
+                    lease_expires_at=now + timedelta(seconds=STALE_GENERATION_BATCH_SECONDS)
+                )
+                if not updated:
+                    break
+            except Exception as exc:
+                logger.debug(f"[TechnicalCoding] Lease heartbeat notice for batch {batch_id}: {exc}")
+                break
+
+    @classmethod
+    async def _persist_topic_questions(
+        cls,
+        tech_session_id: uuid.UUID,
+        batch_id: uuid.UUID,
+        lease_token: str,
+        topic: str,
+        difficulty: str,
+        generated: List[AIGeneratedQuestion],
+    ) -> List[TechnicalCodingQuestionModel]:
+        async def _inner(conn=None) -> List[TechnicalCodingQuestionModel]:
+            now = datetime.now(timezone.utc)
+            sess_q = TechnicalCodingSessionModel.filter(id=tech_session_id)
+            if conn is not None:
+                sess_q = sess_q.select_for_update().using_db(conn)
+            await sess_q.first()
+
+            batch_q = TechnicalCodingGenerationBatchModel.filter(id=batch_id)
+            if conn is not None:
+                batch_q = batch_q.select_for_update().using_db(conn)
+            batch = await batch_q.first()
+
+            if (
+                not batch
+                or batch.lease_token != lease_token
+                or batch.status != GenerationBatchStatus.PENDING.value
+                or not batch.lease_expires_at
+                or batch.lease_expires_at <= now
+            ):
+                raise _LeaseLostError("Batch lease expired or replaced before persistence.")
+
+            eq = TechnicalCodingQuestionModel.filter(technical_session_id=tech_session_id).order_by("question_number")
+            if conn is not None:
+                eq = eq.using_db(conn)
+            existing_questions = await eq
+
+            existing_titles_lower = {q.title.strip().lower() for q in existing_questions}
+            next_num = (max((q.question_number for q in existing_questions), default=0)) + 1
+
+            known_langs = {l.value for l in ProgrammingLanguage} | {"sql", "xquery"}
+            topic_lower = (topic or "").strip().lower()
+            saved_for_topic: List[TechnicalCodingQuestionModel] = []
+            for q_obj in generated:
+                unique_title = cls._deduplicate_title(q_obj.title, existing_titles_lower)
+                assigned_langs = [topic_lower] if topic_lower in known_langs else list(q_obj.supported_languages or [])
+                q_data = {
+                    "input": q_obj.input,
+                    "expected_output": q_obj.expected_output,
+                    "supported_languages": assigned_langs,
+                    "input_format": q_obj.input_format,
+                    "output_format": q_obj.output_format,
+                    "constraints": q_obj.constraints,
+                    "examples": [ex.dict() for ex in q_obj.examples] if q_obj.examples else [],
+                    "starter_code": q_obj.starter_code or {},
+                    "visible_test_cases": [vt.dict() for vt in q_obj.visible_test_cases] if q_obj.visible_test_cases else [],
+                    "hidden_test_cases": [ht.dict() for ht in q_obj.hidden_test_cases] if q_obj.hidden_test_cases else [],
+                    "solution_approach": q_obj.solution_approach,
+                    "expected_time_complexity": q_obj.expected_time_complexity,
+                    "expected_space_complexity": q_obj.expected_space_complexity,
+                    "evaluation_guidance": q_obj.evaluation_guidance,
+                }
+                created_q = await TechnicalCodingQuestionModel.create(
+                    technical_session_id=tech_session_id,
+                    question_number=next_num,
+                    title=unique_title,
+                    description=q_obj.description,
+                    difficulty=difficulty,
+                    programming_language=",".join(assigned_langs),
+                    topic=topic,
+                    question_data=q_data,
+                    status=QuestionStatus.GENERATED.value,
+                    **({"using_db": conn} if conn is not None else {}),
+                )
+                saved_for_topic.append(created_q)
+                next_num += 1
+
+            completed = list(batch.completed_topics or [])
+            if topic not in completed:
+                completed.append(topic)
+            q_ids = list(batch.question_ids or [])
+            q_ids.extend(str(q.id) for q in saved_for_topic)
+            batch.completed_topics = completed
+            batch.question_ids = q_ids
+            batch.lease_expires_at = now + timedelta(seconds=STALE_GENERATION_BATCH_SECONDS)
+            await batch.save(**({"using_db": conn} if conn is not None else {}))
+            return saved_for_topic
+
+        try:
+            async with in_transaction() as conn:
+                return await _inner(conn=conn)
+        except (ConfigurationError, RuntimeError, AttributeError):
+            return await _inner(conn=None)
+
+    @classmethod
+    async def _finalize_or_fail_batch(
+        cls,
+        batch_id: uuid.UUID,
+        lease_token: str,
+        new_status: str,
+        error_message: Optional[str] = None,
+    ) -> TechnicalCodingGenerationBatchModel:
+        async def _inner(conn=None) -> TechnicalCodingGenerationBatchModel:
+            now = datetime.now(timezone.utc)
+            batch_q = TechnicalCodingGenerationBatchModel.filter(id=batch_id)
+            if conn is not None:
+                batch_q = batch_q.select_for_update().using_db(conn)
+            batch = await batch_q.first()
+
+            if (
+                not batch
+                or batch.lease_token != lease_token
+                or batch.status != GenerationBatchStatus.PENDING.value
+                or not batch.lease_expires_at
+                or batch.lease_expires_at <= now
+            ):
+                raise _LeaseLostError("Batch lease expired or replaced before status transition.")
+
+            batch.status = new_status
+            batch.error_message = error_message
+            if new_status == GenerationBatchStatus.COMPLETED.value:
+                batch.completed_at = now
+            await batch.save(**({"using_db": conn} if conn is not None else {}))
+            return batch
+
+        try:
+            async with in_transaction() as conn:
+                return await _inner(conn=conn)
+        except (ConfigurationError, RuntimeError, AttributeError):
+            return await _inner(conn=None)
+
+    @classmethod
+    async def _load_batch_questions(
+        cls,
+        tech_session_id: uuid.UUID,
+        question_ids: List[str],
+    ) -> List[Dict[str, Any]]:
+        if not question_ids:
+            return []
+        all_qs = await cls.get_questions_for_session(tech_session_id)
+        wanted = set(str(qid) for qid in question_ids)
+        matched = [q for q in all_qs if str(q.id) in wanted]
+        if matched:
+            return [cls.serialize_question_for_interviewer(q) for q in matched]
+        return []
+
     @classmethod
     async def generate_questions(
         cls,
         copilot_session_id: uuid.UUID,
         req: Optional[QuestionGenerationRequest] = None,
         active_sessions: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Generates coding questions via DeepSeek AI gateway and persists them with GENERATED status.
-        Uses Job Description and Resume context from the parent Copilot session.
+        Generates coding questions per selected JD-derived topic (2 questions per distinct topic)
+        using an idempotent, lease-fenced short-transaction batch lifecycle.
+        Uses only Job Description context from the parent Copilot session (never candidate resume
+        or custom instructions).
         """
+        raw_key = idempotency_key or (req.idempotency_key if req else None)
+        if not raw_key or not str(raw_key).strip():
+            raise HTTPException(
+                status_code=400,
+                detail="X-Idempotency-Key header or idempotency_key is required for question generation.",
+            )
+        idem_key = str(raw_key).strip()[:128]
+
         parent = await CopilotSessionModel.get_or_none(session_id=copilot_session_id)
         if not parent:
             raise HTTPException(status_code=404, detail="Parent Copilot session not found")
@@ -176,85 +546,185 @@ class TechnicalQuestionService:
         if not tech_session:
             raise HTTPException(status_code=400, detail="Technical coding round is not initialized for this session")
 
-        # Resolve configuration defaults & overrides
+        await TechnicalSessionService.refresh_jd_derived_config_if_needed(tech_session, parent.jd)
+
         config = tech_session.configuration or {}
-        diff = (req.difficulty if req and req.difficulty else config.get("difficulty")) or CodingDifficulty.MEDIUM.value
-        topics = (req.topics if req and req.topics else config.get("topics"))
-        langs = (req.languages if req and req.languages else config.get("languages")) or ["python", "javascript"]
-        num_q = (req.number_of_questions if req and req.number_of_questions else config.get("number_of_questions")) or 2
-        custom_inst = req.custom_instructions if req else None
+        jd_topics = list(dict.fromkeys(
+            str(t).strip().lower() for t in (config.get("topics") or []) if str(t).strip()
+        ))
+        diff = config.get("difficulty") or CodingDifficulty.MEDIUM.value
+        query_langs = [str(l).strip().lower() for l in (config.get("query_languages") or []) if str(l).strip()]
+        exec_langs = [str(l).strip().lower() for l in (config.get("languages") or []) if str(l).strip()]
+        orig_techs = config.get("original_technologies") or []
 
-        # Fetch existing questions to determine starting question_number and avoid duplicate titles
-        existing_questions = await cls.get_questions_for_session(tech_session.id)
-        existing_titles = [q.title for q in existing_questions]
-        next_num = (max([q.question_number for q in existing_questions]) + 1) if existing_questions else 1
+        if req and req.topics is not None:
+            raw_topics = [str(t).strip().lower() for t in req.topics if str(t).strip()]
+            selected_topics = list(dict.fromkeys(raw_topics))
+            if not selected_topics:
+                raise HTTPException(status_code=400, detail="At least one JD-derived topic must be selected.")
+            invalid_topics = [t for t in selected_topics if t not in jd_topics]
+            if invalid_topics:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Selected topic(s) are not derived from the Job Description: {', '.join(invalid_topics)}",
+                )
+        else:
+            selected_topics = list(jd_topics) if jd_topics else list(exec_langs)
+            if not selected_topics:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No coding or query topics were derived from the Job Description.",
+                )
 
-        generated = await ai_question_generator.generate_questions(
-            session_id=str(copilot_session_id),
-            job_description=parent.jd,
-            resume=parent.resume,
-            difficulty=diff,
-            topics=topics,
-            languages=langs,
-            number_of_questions=num_q,
-            custom_instructions=custom_inst,
-        )
-
-        if not generated:
+        requested_count = len(selected_topics) * DEFAULT_QUESTIONS_PER_TOPIC
+        if requested_count > MAX_QUESTIONS:
             raise HTTPException(
-                status_code=502,
-                detail="AI question generator failed to produce valid questions. Please try again or check provider status."
+                status_code=400,
+                detail=f"Selected topics require {requested_count} questions, exceeding the per-batch limit of {MAX_QUESTIONS}.",
             )
 
-        saved_questions: List[TechnicalCodingQuestionModel] = []
-        for q_obj in generated:
-            # Check duplicate title
-            if q_obj.title in existing_titles:
-                q_obj.title = f"{q_obj.title} (Variation)"
-
-            q_data = {
-                "input": q_obj.input,
-                "expected_output": q_obj.expected_output,
-                "supported_languages": q_obj.supported_languages,
-                "input_format": q_obj.input_format,
-                "output_format": q_obj.output_format,
-                "constraints": q_obj.constraints,
-                "examples": [ex.dict() for ex in q_obj.examples] if q_obj.examples else [],
-                "starter_code": q_obj.starter_code or {},
-                "visible_test_cases": [vt.dict() for vt in q_obj.visible_test_cases] if q_obj.visible_test_cases else [],
-                "hidden_test_cases": [ht.dict() for ht in q_obj.hidden_test_cases] if q_obj.hidden_test_cases else [],
-                "solution_approach": q_obj.solution_approach,
-                "expected_time_complexity": q_obj.expected_time_complexity,
-                "expected_space_complexity": q_obj.expected_space_complexity,
-                "evaluation_guidance": q_obj.evaluation_guidance,
-            }
-
-            created_q = await TechnicalCodingQuestionModel.create(
-                technical_session=tech_session,
-                question_number=next_num,
-                title=q_obj.title,
-                description=q_obj.description,
-                difficulty=q_obj.difficulty,
-                programming_language=",".join(q_obj.supported_languages),
-                topic=q_obj.topic,
-                question_data=q_data,
-                status=QuestionStatus.GENERATED.value,
-            )
-            saved_questions.append(created_q)
-            existing_titles.append(created_q.title)
-            next_num += 1
-
-        serialized = [cls.serialize_question_for_interviewer(q) for q in saved_questions]
-
-        # Broadcast generation event to interviewers
-        await technical_ws_manager.broadcast_event(
-            session_id=str(copilot_session_id),
-            event_type="technical_coding.question_generated",
-            interviewer_payload={"questions": serialized, "count": len(serialized)},
-            active_copilot_sessions=active_sessions,
+        payload_hash = cls._compute_topics_payload_hash(selected_topics)
+        batch, lease_token, already_completed = await cls._claim_or_resume_batch(
+            tech_session_id=tech_session.id,
+            idem_key=idem_key,
+            payload_hash=payload_hash,
+            selected_topics=selected_topics,
         )
 
-        return serialized
+        if already_completed:
+            return await cls._load_batch_questions(tech_session.id, list(batch.question_ids or []))
+
+        stop_event = asyncio.Event()
+        heartbeat_task = asyncio.create_task(
+            cls._lease_heartbeat(batch.id, lease_token, stop_event)
+        )
+
+        try:
+            existing_qs = await cls.get_questions_for_session(tech_session.id)
+            existing_titles = [q.title for q in existing_qs]
+            completed_set = set(batch.completed_topics or [])
+            remaining_topics = [t for t in selected_topics if t not in completed_set]
+
+            for topic in remaining_topics:
+                if topic in query_langs:
+                    topic_exec_langs: List[str] = []
+                    topic_query_langs: List[str] = [topic]
+                else:
+                    topic_exec_langs = [topic] if topic in exec_langs else list(exec_langs)
+                    topic_query_langs = []
+
+                try:
+                    generated = await ai_question_generator.generate_questions(
+                        session_id=str(copilot_session_id),
+                        job_description=parent.jd,
+                        difficulty=diff,
+                        topics=[topic],
+                        languages=topic_exec_langs,
+                        query_languages=topic_query_langs,
+                        number_of_questions=DEFAULT_QUESTIONS_PER_TOPIC,
+                        original_technologies=orig_techs,
+                        existing_titles=existing_titles,
+                    )
+                except Exception as gen_exc:
+                    has_partial = bool(batch.completed_topics)
+                    fail_status = (
+                        GenerationBatchStatus.PARTIAL.value
+                        if has_partial
+                        else GenerationBatchStatus.FAILED.value
+                    )
+                    try:
+                        await cls._finalize_or_fail_batch(
+                            batch.id,
+                            lease_token,
+                            fail_status,
+                            error_message=str(gen_exc)[:500],
+                        )
+                    except _LeaseLostError:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Generation lease expired or was replaced by another worker.",
+                        )
+                    if isinstance(gen_exc, HTTPException):
+                        raise gen_exc
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"AI question generation failed for topic '{topic}': {gen_exc}",
+                    )
+
+                if not generated:
+                    has_partial = bool(batch.completed_topics)
+                    fail_status = (
+                        GenerationBatchStatus.PARTIAL.value
+                        if has_partial
+                        else GenerationBatchStatus.FAILED.value
+                    )
+                    try:
+                        await cls._finalize_or_fail_batch(
+                            batch.id,
+                            lease_token,
+                            fail_status,
+                            error_message=f"Empty generation result for topic '{topic}'",
+                        )
+                    except _LeaseLostError:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Generation lease expired or was replaced by another worker.",
+                        )
+                    raise HTTPException(
+                        status_code=502,
+                        detail="AI question generator failed to produce valid questions. Please try again or check provider status.",
+                    )
+
+                persisted = await cls._persist_topic_questions(
+                    tech_session_id=tech_session.id,
+                    batch_id=batch.id,
+                    lease_token=lease_token,
+                    topic=topic,
+                    difficulty=diff,
+                    generated=generated,
+                )
+                existing_titles.extend(q.title for q in persisted)
+                if topic not in (batch.completed_topics or []):
+                    batch.completed_topics = list(batch.completed_topics or []) + [topic]
+                batch.question_ids = list(batch.question_ids or []) + [str(q.id) for q in persisted]
+
+            final_batch = await cls._finalize_or_fail_batch(
+                batch.id,
+                lease_token,
+                GenerationBatchStatus.COMPLETED.value,
+            )
+            serialized = await cls._load_batch_questions(
+                tech_session.id,
+                list(final_batch.question_ids or batch.question_ids or []),
+            )
+
+            await technical_ws_manager.broadcast_event(
+                session_id=str(copilot_session_id),
+                event_type="technical_coding.question_generated",
+                interviewer_payload={"questions": serialized, "count": len(serialized)},
+                active_copilot_sessions=active_sessions,
+            )
+
+            return serialized
+
+        except _LeaseLostError:
+            latest_batch = await TechnicalCodingGenerationBatchModel.filter(id=batch.id).first()
+            if latest_batch and latest_batch.status == GenerationBatchStatus.COMPLETED.value:
+                return await cls._load_batch_questions(
+                    tech_session.id,
+                    list(latest_batch.question_ids or []),
+                )
+            raise HTTPException(
+                status_code=409,
+                detail="Generation lease expired or was replaced by another worker.",
+            )
+        finally:
+            stop_event.set()
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     @classmethod
     async def update_question(
@@ -323,11 +793,22 @@ class TechnicalQuestionService:
         q.question_data = q_data
         await q.save()
 
-        serialized_interviewer = cls.serialize_question_for_interviewer(q)
-        serialized_candidate = cls.sanitize_question_for_candidate(q) if q.status == QuestionStatus.PUBLISHED.value else None
-
         # Resolve parent copilot session ID for WebSocket routing
         tech_sess = await TechnicalCodingSessionModel.get_or_none(id=technical_session_id)
+        serialized_interviewer = cls.serialize_question_for_interviewer(q)
+        serialized_candidate = None
+        if q.status == QuestionStatus.PUBLISHED.value:
+            from services.copilot.src.technical_coding.submission_service import TechnicalSubmissionService
+            accepted_sub = await TechnicalSubmissionService.get_accepted_submission_for_question(
+                technical_session_id=technical_session_id,
+                question_id=q.id,
+            )
+            serialized_candidate = cls.sanitize_question_for_candidate(
+                q,
+                session_config=tech_sess.configuration if tech_sess else None,
+                accepted_submission=accepted_sub,
+            )
+
         if tech_sess:
             copilot_sid = str(tech_sess.copilot_session_id)
             await technical_ws_manager.broadcast_event(
@@ -446,8 +927,17 @@ class TechnicalQuestionService:
                 tech_sess.started_at = now
             await tech_sess.save()
 
+        from services.copilot.src.technical_coding.submission_service import TechnicalSubmissionService
+        accepted_sub = await TechnicalSubmissionService.get_accepted_submission_for_question(
+            technical_session_id=technical_session_id,
+            question_id=q.id,
+        )
         serialized_interviewer = cls.serialize_question_for_interviewer(q)
-        serialized_candidate = cls.sanitize_question_for_candidate(q)
+        serialized_candidate = cls.sanitize_question_for_candidate(
+            q,
+            session_config=tech_sess.configuration if tech_sess else None,
+            accepted_submission=accepted_sub,
+        )
 
         copilot_sid = str(tech_sess.copilot_session_id)
 

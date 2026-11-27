@@ -66,6 +66,7 @@ class TestPhase21BackendCompatibility:
             "expected_output": ["blue is sky the"],
             "constraints": ["1 <= s.length <= 10^4"],
             "starter_code": {},
+            "supported_languages": ["python"],
             "visible_test_cases": [],
             "hidden_test_cases": [],
         }
@@ -122,6 +123,7 @@ class TestPhase21BackendCompatibility:
             "expected_output": 84,
             "constraints": [],
             "starter_code": {},
+            "supported_languages": ["python"],
             "visible_test_cases": [],
             "hidden_test_cases": [],
         }

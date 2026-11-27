@@ -4,6 +4,10 @@ import { TechnicalCodingInterviewerPanel } from '../TechnicalCodingInterviewerPa
 import * as copilotApi from '../../../api/copilot';
 
 vi.mock('../../../api/copilot', () => ({
+  getTechnicalCodingSession: vi.fn(),
+  getCandidateLinkStatus: vi.fn(),
+  generateCandidateLink: vi.fn(),
+  revokeCandidateLink: vi.fn(),
   getTechnicalQuestions: vi.fn(),
   generateTechnicalQuestions: vi.fn(),
   approveTechnicalQuestion: vi.fn(),
@@ -62,6 +66,35 @@ const mockQuestions: copilotApi.InterviewerQuestion[] = [
 describe('TechnicalCodingInterviewerPanel Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    Object.assign(navigator, {
+      clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+    vi.mocked(copilotApi.getTechnicalCodingSession).mockResolvedValue({
+      session_id: 'sess-123',
+      technical_coding_enabled: true,
+      status: 'IN_PROGRESS',
+      session: {
+        id: 'tech-1',
+        copilot_session_id: 'sess-123',
+        status: 'IN_PROGRESS',
+        configuration: {
+          enabled: true,
+          topics: ['python', 'sql', 'javascript'],
+          query_languages: ['sql'],
+          languages: ['python', 'javascript'],
+          difficulty: 'moderately_difficult',
+          questions_per_topic: 2,
+          jd_derived: true,
+        },
+      },
+    });
+    vi.mocked(copilotApi.getCandidateLinkStatus).mockResolvedValue({
+      session_id: 'sess-123',
+      has_link: false,
+      status: 'NOT_GENERATED',
+      is_expired: false,
+      is_revoked: false,
+    });
     vi.mocked(copilotApi.getTechnicalQuestions).mockResolvedValue(mockQuestions);
     vi.mocked(copilotApi.recommendNextTechnicalQuestion).mockResolvedValue({
       recommended_question_id: 'q-2',
@@ -183,14 +216,164 @@ describe('TechnicalCodingInterviewerPanel Component', () => {
 
     render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
 
+    await waitFor(() => {
+      expect(screen.getByTestId('topic-checkbox-python')).toBeInTheDocument();
+    });
     const generateBtn = screen.getByTestId('generate-questions-btn');
+    expect(generateBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('topic-checkbox-python'));
+    fireEvent.click(screen.getByTestId('topic-checkbox-sql'));
+    expect(generateBtn).not.toBeDisabled();
     fireEvent.click(generateBtn);
 
-    // Verify modal does not exist and API is called directly with empty payload
+    // Verify modal does not exist and API is called with selected topics snapshot + idempotency key
     expect(screen.queryByText('Generate AI Coding Questions')).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(copilotApi.generateTechnicalQuestions).toHaveBeenCalledWith('sess-123', {});
+      expect(copilotApi.generateTechnicalQuestions).toHaveBeenCalledWith(
+        'sess-123',
+        { topics: ['python', 'sql'] },
+        expect.any(String)
+      );
+    });
+  });
+
+  it('7. Preserves topic snapshot and idempotency key on retry after failure, clears on success, and uses a new key for a new batch', async () => {
+    vi.mocked(copilotApi.generateTechnicalQuestions)
+      .mockRejectedValueOnce(new Error('Network timeout'))
+      .mockResolvedValueOnce(mockQuestions)
+      .mockResolvedValueOnce(mockQuestions);
+
+    render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('topic-checkbox-python')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('topic-checkbox-python'));
+
+    const generateBtn = screen.getByTestId('generate-questions-btn');
+
+    // Attempt 1 fails
+    fireEvent.click(generateBtn);
+    await waitFor(() => {
+      expect(copilotApi.generateTechnicalQuestions).toHaveBeenCalledTimes(1);
+    });
+    const firstKey = vi.mocked(copilotApi.generateTechnicalQuestions).mock.calls[0][2];
+    expect(typeof firstKey).toBe('string');
+    expect(firstKey!.length).toBeGreaterThan(0);
+
+    // Retry reuses the exact same key and topic snapshot, and succeeds (clearing retry state)
+    fireEvent.click(generateBtn);
+    await waitFor(() => {
+      expect(copilotApi.generateTechnicalQuestions).toHaveBeenCalledTimes(2);
+    });
+    expect(vi.mocked(copilotApi.generateTechnicalQuestions).mock.calls[1][1]).toEqual({ topics: ['python'] });
+    const retryKey = vi.mocked(copilotApi.generateTechnicalQuestions).mock.calls[1][2];
+    expect(retryKey).toBe(firstKey);
+
+    // Next deliberate generation uses a fresh key
+    fireEvent.click(generateBtn);
+    await waitFor(() => {
+      expect(copilotApi.generateTechnicalQuestions).toHaveBeenCalledTimes(3);
+    });
+    const newBatchKey = vi.mocked(copilotApi.generateTechnicalQuestions).mock.calls[2][2];
+    expect(newBatchKey).not.toBe(firstKey);
+  });
+
+  it('8. Synchronous double-click on Generate sends only one request', async () => {
+    let resolvePending!: (val: copilotApi.InterviewerQuestion[]) => void;
+    vi.mocked(copilotApi.generateTechnicalQuestions).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        })
+    );
+
+    render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('topic-checkbox-python')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('topic-checkbox-python'));
+
+    const generateBtn = screen.getByTestId('generate-questions-btn');
+
+    // Fire two synchronous clicks in the same tick before React re-renders disabled state
+    fireEvent.click(generateBtn);
+    fireEvent.click(generateBtn);
+
+    expect(copilotApi.generateTechnicalQuestions).toHaveBeenCalledTimes(1);
+
+    resolvePending(mockQuestions);
+    await waitFor(() => {
+      expect(copilotApi.getTechnicalQuestions).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('9. Hydrates PAUSED status and manages candidate temporary link (generate, copy, active hidden URL, revoke)', async () => {
+    vi.mocked(copilotApi.getTechnicalCodingSession).mockResolvedValue({
+      session_id: 'sess-123',
+      technical_coding_enabled: true,
+      status: 'PAUSED',
+      session: {
+        id: 'tech-1',
+        copilot_session_id: 'sess-123',
+        status: 'PAUSED',
+        configuration: {
+          enabled: true,
+          topics: ['python', 'sql'],
+          query_languages: ['sql'],
+          difficulty: 'medium',
+          jd_derived: true,
+        },
+      },
+    });
+    vi.mocked(copilotApi.getCandidateLinkStatus).mockResolvedValue({
+      session_id: 'sess-123',
+      has_link: true,
+      status: 'ACTIVE',
+      is_expired: false,
+      is_revoked: false,
+    });
+    vi.mocked(copilotApi.generateCandidateLink).mockResolvedValue({
+      session_id: 'sess-123',
+      candidate_url: '/candidate/technical-coding#token=tok-75',
+      candidate_token: 'tok-75',
+      expires_at: '2026-11-27T15:30:00+00:00',
+      status: 'ACTIVE',
+      message: 'OK',
+    });
+    vi.mocked(copilotApi.revokeCandidateLink).mockResolvedValue({
+      session_id: 'sess-123',
+      status: 'REVOKED',
+      message: 'Revoked',
+    });
+
+    render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Resume Round/i })).toBeInTheDocument();
+      expect(screen.getByText(/raw URL is hidden after navigation/i)).toBeInTheDocument();
+    });
+
+    // Distinguish Query vs Coding badge
+    expect(screen.getByText('Query')).toBeInTheDocument();
+    expect(screen.getByText('Coding')).toBeInTheDocument();
+
+    // Regenerate -> displays URL & copies
+    fireEvent.click(screen.getByTestId('interviewer-generate-link-btn'));
+    await waitFor(() => {
+      expect(copilotApi.generateCandidateLink).toHaveBeenCalledWith('sess-123', 75);
+      expect(screen.getByTestId('interviewer-candidate-link-input')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('interviewer-copy-link-btn'));
+    expect(navigator.clipboard.writeText).toHaveBeenCalled();
+
+    // Revoke
+    fireEvent.click(screen.getByTestId('interviewer-revoke-link-btn'));
+    await waitFor(() => {
+      expect(copilotApi.revokeCandidateLink).toHaveBeenCalledWith('sess-123');
+      expect(screen.getByTestId('interviewer-link-status-badge')).toHaveTextContent('REVOKED');
     });
   });
 });

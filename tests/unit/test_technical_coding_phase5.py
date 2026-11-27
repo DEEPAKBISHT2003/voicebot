@@ -285,15 +285,13 @@ def test_ai_generator_build_prompt():
 
     user_prompt = gen._build_user_prompt(
         job_description=None,
-        resume=None,
         difficulty="medium",
         topics=["Arrays", "Hash Maps"],
         languages=["python", "javascript"],
         number_of_questions=2,
-        custom_instructions=None,
     )
     assert "Emphasize these algorithmic topics: Arrays, Hash Maps." in user_prompt
-    assert "Generate 2 coding question(s)." in user_prompt
+    assert "Generate 2 coding question(s)" in user_prompt
     assert "Target programming languages: python, javascript." in user_prompt
 
 

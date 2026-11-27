@@ -42,6 +42,7 @@ def make_test_question(session_id: uuid.UUID, question_id: uuid.UUID):
         topic="Arrays",
         status=QuestionStatus.PUBLISHED.value,
         question_data={
+            "supported_languages": ["python"],
             "starter_code": {"python": "def two_sum(nums, target): pass"},
             "visible_test_cases": [{"input": "[2, 7]\n9", "expected_output": "[0, 1]"}],
             "hidden_test_cases": [{"input": "[3, 2, 4]\n6", "expected_output": "[1, 2]"}],

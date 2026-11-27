@@ -22,6 +22,9 @@ DEFAULT_HTTP_TIMEOUT = 15.0            # 15.0s client timeout (higher than sandb
 # Default Runtime Version Selectors ("*" selects latest installed runtime in Piston)
 DEFAULT_PYTHON_VERSION = "*"
 DEFAULT_JAVASCRIPT_VERSION = "*"
+DEFAULT_JAVA_VERSION = "*"
+DEFAULT_CSHARP_VERSION = "*"
+DEFAULT_TYPESCRIPT_VERSION = "*"
 
 
 class PistonClient:
@@ -49,6 +52,9 @@ class PistonClient:
         compile_memory_limit_bytes: Optional[int] = None,
         python_version: Optional[str] = None,
         javascript_version: Optional[str] = None,
+        java_version: Optional[str] = None,
+        csharp_version: Optional[str] = None,
+        typescript_version: Optional[str] = None,
     ):
         raw_url = base_url or os.getenv("PISTON_BASE_URL", "http://127.0.0.1:2000/api/v2")
         self.base_url = raw_url.strip().rstrip("/")
@@ -61,6 +67,9 @@ class PistonClient:
         self.compile_memory_limit_bytes = int(compile_memory_limit_bytes if compile_memory_limit_bytes is not None else os.getenv("PISTON_COMPILE_MEMORY_LIMIT", str(DEFAULT_COMPILE_MEMORY_LIMIT)))
         self.python_version = python_version or os.getenv("PISTON_PYTHON_VERSION", DEFAULT_PYTHON_VERSION)
         self.javascript_version = javascript_version or os.getenv("PISTON_JAVASCRIPT_VERSION", DEFAULT_JAVASCRIPT_VERSION)
+        self.java_version = java_version or os.getenv("PISTON_JAVA_VERSION", DEFAULT_JAVA_VERSION)
+        self.csharp_version = csharp_version or os.getenv("PISTON_CSHARP_VERSION", DEFAULT_CSHARP_VERSION)
+        self.typescript_version = typescript_version or os.getenv("PISTON_TYPESCRIPT_VERSION", DEFAULT_TYPESCRIPT_VERSION)
 
     @property
     def is_configured(self) -> bool:
@@ -77,6 +86,12 @@ class PistonClient:
             return "python", self.python_version, "solution.py"
         if clean == ProgrammingLanguage.JAVASCRIPT.value:
             return "javascript", self.javascript_version, "solution.js"
+        if clean == ProgrammingLanguage.JAVA.value:
+            return "java-compiled", self.java_version, "Main.java"
+        if clean == ProgrammingLanguage.CSHARP.value:
+            return "csharp", self.csharp_version, "Program.cs"
+        if clean == ProgrammingLanguage.TYPESCRIPT.value:
+            return "typescript", self.typescript_version, "solution.ts"
         return None, None, "solution.txt"
 
     def _truncate_output(self, text: Optional[str]) -> Optional[str]:

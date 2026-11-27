@@ -74,9 +74,9 @@ def test_03_technical_coding_config_validation_rejections():
     with pytest.raises(ValidationError):
         TechnicalCodingConfig(number_of_questions=0)
 
-    # Invalid question count (> 5)
+    # Invalid question count (> MAX_QUESTIONS=20)
     with pytest.raises(ValidationError):
-        TechnicalCodingConfig(number_of_questions=10)
+        TechnicalCodingConfig(number_of_questions=25)
 
     # Empty languages list
     with pytest.raises(ValidationError):

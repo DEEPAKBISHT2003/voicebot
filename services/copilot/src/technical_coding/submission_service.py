@@ -14,6 +14,7 @@ from services.copilot.src.technical_coding.constants import (
     QuestionStatus,
     ExecutionContract,
     TechnicalSessionStatus,
+    QueryLanguage,
     STALE_SUBMISSION_TIMEOUT_SECONDS,
 )
 from services.copilot.src.technical_coding.models import (
@@ -39,6 +40,35 @@ class TechnicalSubmissionService:
     - Cross-session ownership and question lifecycle validation.
     - Immutability enforcement through service boundary controls.
     """
+
+    ACCEPTED_SUBMISSION_STATUSES = (
+        SubmissionStatus.SUBMITTED.value,
+        SubmissionStatus.RUNNING_TESTS.value,
+        SubmissionStatus.GRADED.value,
+    )
+
+    @classmethod
+    async def get_accepted_submission_for_question(
+        cls,
+        technical_session_id: uuid.UUID,
+        question_id: uuid.UUID,
+        conn: Optional[Any] = None,
+    ) -> Optional[TechnicalCodingSubmissionModel]:
+        """
+        Returns the accepted submission for (technical_session_id, question_id), if any.
+        Accepted statuses are SUBMITTED, RUNNING_TESTS, and GRADED (never ERROR).
+        """
+        try:
+            qs = TechnicalCodingSubmissionModel.filter(
+                technical_session_id=technical_session_id,
+                question_id=question_id,
+                status__in=list(cls.ACCEPTED_SUBMISSION_STATUSES),
+            ).order_by("-submission_number")
+            if conn is not None:
+                qs = qs.using_db(conn)
+            return await qs.first()
+        except ConfigurationError:
+            return None
 
     @staticmethod
     def compute_payload_hash(
@@ -229,6 +259,21 @@ class TechnicalSubmissionService:
             if is_replay:
                 return existing, True
 
+        # 2b. Enforce published question & session language contract
+        from services.copilot.src.technical_coding.question_service import TechnicalQuestionService
+        try:
+            tech_sess_obj = await TechnicalCodingSessionModel.get_or_none(id=technical_session_id)
+        except ConfigurationError:
+            tech_sess_obj = None
+        sess_cfg = tech_sess_obj.configuration if tech_sess_obj else None
+        allowed_langs = TechnicalQuestionService.resolve_allowed_languages_for_question(question, sess_cfg)
+        clean_sub_lang = (programming_language or "").lower().strip()
+        if not allowed_langs or clean_sub_lang not in allowed_langs:
+            allowed_str = ", ".join(allowed_langs) if allowed_langs else "none"
+            raise ValueError(
+                f"Language '{clean_sub_lang}' is not allowed for this question. Allowed: {allowed_str}"
+            )
+
         # 3. Freeze question and test case snapshot
         q_data = question.question_data or {}
         question_snapshot = {
@@ -256,6 +301,15 @@ class TechnicalSubmissionService:
             try:
                 async with in_transaction() as conn:
                     next_seq = await cls.allocate_next_submission_number(question_id, conn=conn)
+                    accepted = await cls.get_accepted_submission_for_question(
+                        technical_session_id=technical_session_id,
+                        question_id=question_id,
+                        conn=conn,
+                    )
+                    if accepted:
+                        raise ValueError(
+                            "This question has already been submitted and is locked until the next question is published."
+                        )
 
                     submission = await TechnicalCodingSubmissionModel.create(
                         id=uuid.uuid4(),
@@ -278,6 +332,14 @@ class TechnicalSubmissionService:
             except (ConfigurationError, RuntimeError, AttributeError):
                 # Fallback for uninitialized mock unit test harnesses where in_transaction is not wired to a DB
                 next_seq = await cls.allocate_next_submission_number(question_id)
+                accepted = await cls.get_accepted_submission_for_question(
+                    technical_session_id=technical_session_id,
+                    question_id=question_id,
+                )
+                if accepted:
+                    raise ValueError(
+                        "This question has already been submitted and is locked until the next question is published."
+                    )
                 submission = await TechnicalCodingSubmissionModel.create(
                     id=uuid.uuid4(),
                     technical_session_id=technical_session_id,
@@ -618,7 +680,7 @@ class TechnicalSubmissionService:
                     )
                 except ValueError as ve:
                     err_text = str(ve)
-                    if "Idempotency conflict" in err_text:
+                    if "Idempotency conflict" in err_text or "already been submitted" in err_text:
                         raise HTTPException(status_code=409, detail=err_text)
                     elif "not found" in err_text.lower():
                         raise HTTPException(status_code=404, detail=err_text)
@@ -628,22 +690,16 @@ class TechnicalSubmissionService:
             if is_replay and submission.status == SubmissionStatus.GRADED.value:
                 return cls.serialize_candidate_response(submission)
 
-            # 8. Execute deterministic grading
-            if grading_service is None:
-                from services.copilot.src.technical_coding.grading_service import deterministic_grading_service
-                grading_service = deterministic_grading_service
-
-            try:
-                await grading_service.grade_submission(submission.id)
-            except Exception as grade_err:
-                logger.error(f"[SubmissionService] Exception during grading of submission {submission.id}: {grade_err}")
+            # 8. Execute deterministic grading (bypassed for Submit-only query languages SQL/XQuery)
+            is_query_language = clean_lang in {q.value for q in QueryLanguage}
+            if is_query_language:
                 await cls.update_submission_grading_results(
                     submission_id=submission.id,
-                    status=SubmissionStatus.ERROR.value,
-                    execution_status=ExecutionStatus.ERROR.value,
-                    grading_status=GradingStatus.ERROR.value,
+                    status=SubmissionStatus.GRADED.value,
+                    execution_status=None,
+                    grading_status=None,
                     deterministic_score=None,
-                    tests_total=len(submission.test_cases_snapshot or []),
+                    tests_total=0,
                     tests_passed=0,
                     visible_tests_passed=0,
                     visible_tests_total=0,
@@ -651,9 +707,35 @@ class TechnicalSubmissionService:
                     hidden_tests_total=0,
                     candidate_test_results=[],
                     full_test_results=[],
-                    error_details=f"Infrastructure error during grading: {str(grade_err)}",
+                    error_details=None,
                     graded_at=datetime.now(timezone.utc),
                 )
+            else:
+                if grading_service is None:
+                    from services.copilot.src.technical_coding.grading_service import deterministic_grading_service
+                    grading_service = deterministic_grading_service
+
+                try:
+                    await grading_service.grade_submission(submission.id)
+                except Exception as grade_err:
+                    logger.error(f"[SubmissionService] Exception during grading of submission {submission.id}: {grade_err}")
+                    await cls.update_submission_grading_results(
+                        submission_id=submission.id,
+                        status=SubmissionStatus.ERROR.value,
+                        execution_status=ExecutionStatus.ERROR.value,
+                        grading_status=GradingStatus.ERROR.value,
+                        deterministic_score=None,
+                        tests_total=len(submission.test_cases_snapshot or []),
+                        tests_passed=0,
+                        visible_tests_passed=0,
+                        visible_tests_total=0,
+                        hidden_tests_passed=0,
+                        hidden_tests_total=0,
+                        candidate_test_results=[],
+                        full_test_results=[],
+                        error_details=f"Infrastructure error during grading: {str(grade_err)}",
+                        graded_at=datetime.now(timezone.utc),
+                    )
 
             # 9. Record submission execution in rate limiter
             candidate_submission_rate_limiter.record_execution(sess_key)

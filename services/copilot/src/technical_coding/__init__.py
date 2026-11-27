@@ -4,6 +4,7 @@ from services.copilot.src.technical_coding.constants import (
     ProgrammingLanguage,
     QuestionStatus,
     RoundControlAction,
+    GenerationBatchStatus,
     STANDARD_CODING_TOPICS,
     DEFAULT_LANGUAGES,
     DEFAULT_DIFFICULTY,
@@ -42,6 +43,7 @@ from services.copilot.src.technical_coding.models import (
     TechnicalCodingQuestionModel,
     TechnicalCodingSubmissionModel,
     TechnicalCodingEvaluationModel,
+    TechnicalCodingGenerationBatchModel,
 )
 from services.copilot.src.technical_coding.session_service import TechnicalSessionService
 from services.copilot.src.technical_coding.question_service import TechnicalQuestionService
@@ -85,6 +87,7 @@ __all__ = [
     "ProgrammingLanguage",
     "QuestionStatus",
     "RoundControlAction",
+    "GenerationBatchStatus",
     "STANDARD_CODING_TOPICS",
     "DEFAULT_LANGUAGES",
     "DEFAULT_DIFFICULTY",
@@ -116,6 +119,7 @@ __all__ = [
     "TechnicalCodingQuestionModel",
     "TechnicalCodingSubmissionModel",
     "TechnicalCodingEvaluationModel",
+    "TechnicalCodingGenerationBatchModel",
     "TechnicalSessionService",
     "TechnicalQuestionService",
     "TechnicalSubmissionService",

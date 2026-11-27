@@ -58,6 +58,7 @@ def mock_valid_auth(session_id: str = "sess-123"):
             "id": "q-123",
             "title": "Sample Problem",
             "description": "Solve this problem",
+            "supported_languages": ["python", "javascript"],
         },
     }
 

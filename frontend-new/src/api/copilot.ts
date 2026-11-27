@@ -5,10 +5,16 @@ import type { CopilotFinalReport } from '../types/copilot-report';
 
 export interface TechnicalCodingConfig {
   enabled: boolean;
+  query_languages?: string[] | null;
   languages?: string[];
-  difficulty?: 'easy' | 'medium' | 'hard' | string;
+  difficulty?: 'easy' | 'medium' | 'moderately_difficult' | 'hard' | string;
   number_of_questions?: number;
-  topics?: string[];
+  topics?: string[] | null;
+  original_technologies?: string[] | null;
+  non_coding_skills?: string[] | null;
+  jd_experience_years?: number | null;
+  questions_per_topic?: number;
+  jd_derived?: boolean;
   duration_minutes?: number | null;
 }
 
@@ -137,7 +143,12 @@ export interface CandidateQuestion {
   expected_input_format?: string | null;
   expected_output_format?: string | null;
   starter_code?: Record<string, string>;
+  programming_language?: string | null;
+  supported_languages?: string[];
   published_at?: string | null;
+  is_submitted?: boolean;
+  submitted_at?: string | null;
+  submission_status?: string | null;
 }
 
 export interface CandidateValidationResponse {
@@ -146,6 +157,7 @@ export interface CandidateValidationResponse {
   session_id?: string;
   candidate_name?: string;
   languages?: string[];
+  query_languages?: string[];
   duration_minutes?: number;
   started_at?: string | null;
   expires_at?: string | null;
@@ -155,7 +167,7 @@ export interface CandidateValidationResponse {
 
 export const generateCandidateLink = async (
   sessionId: string,
-  durationMinutes: number = 120
+  durationMinutes: number = 75
 ): Promise<CandidateLinkResponse> => {
   const res = await copilotApi.post<CandidateLinkResponse>(
     `/copilot/${sessionId}/technical-coding/access-link`,
@@ -406,11 +418,13 @@ export interface RoundControlResponse {
 
 export const generateTechnicalQuestions = async (
   sessionId: string,
-  payload?: QuestionGenerationPayload
+  payload?: QuestionGenerationPayload,
+  idempotencyKey?: string
 ): Promise<InterviewerQuestion[]> => {
   const res = await copilotApi.post<InterviewerQuestion[]>(
     `/copilot/${sessionId}/technical-coding/questions/generate`,
-    payload || {}
+    payload || {},
+    idempotencyKey ? { headers: { 'X-Idempotency-Key': idempotencyKey } } : undefined
   );
   return res.data;
 };

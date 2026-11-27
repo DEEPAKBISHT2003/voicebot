@@ -67,6 +67,7 @@ def make_test_question(sess_id: uuid.UUID, q_id: Optional[uuid.UUID] = None, sta
     q.technical_session_id = sess_id
     q._technical_session_id = sess_id
     q.question_data = {
+        "supported_languages": ["python", "javascript"],
         "starter_code": {
             "python": "def two_sum(nums, target):\n    pass\n",
             "javascript": "function twoSum(nums, target) {\n}\n",
@@ -1017,6 +1018,236 @@ class TestPhase6B3SubmissionAPI:
             assert resp.test_results[0].passed is False
             assert resp.test_results[0].actual_output is None
             assert resp.test_results[0].error_message == "Output format mismatch or missing result"
+
+        run_async(_test())
+
+
+class TestPhase6BSubmissionLockAndProgression:
+    """Focused tests for Phase 6B persisted single-accepted-submission lock & progression."""
+
+    def test_27_first_accepted_locks_and_second_different_key_rejected_409(self):
+        async def _test():
+            sess_id = uuid.uuid4()
+            q_id = uuid.uuid4()
+            q = make_test_question(sess_id, q_id)
+            accepted_sub = TechnicalCodingSubmissionModel(
+                id=uuid.uuid4(),
+                technical_session_id=sess_id,
+                question_id=q_id,
+                submission_number=1,
+                idempotency_key="key-1",
+                candidate_code="def solve(): return 1",
+                programming_language="python",
+                status=SubmissionStatus.GRADED.value,
+            )
+
+            with patch.object(TechnicalSubmissionService, "validate_session_and_question_integrity", AsyncMock(return_value=q)), \
+                 patch.object(TechnicalSubmissionService, "allocate_next_submission_number", AsyncMock(return_value=2)), \
+                 patch.object(TechnicalSubmissionService, "get_accepted_submission_for_question", AsyncMock(return_value=accepted_sub)), \
+                 patch("services.copilot.src.technical_coding.submission_service.TechnicalCodingSessionModel.get_or_none", AsyncMock(return_value=None)), \
+                 patch("services.copilot.src.technical_coding.session_service.TechnicalSessionService.validate_candidate_token", AsyncMock(return_value={
+                     "valid": True,
+                     "status": TechnicalSessionStatus.IN_PROGRESS.value,
+                     "session_id": str(uuid.uuid4()),
+                     "technical_session_id": str(sess_id),
+                     "languages": ["python", "javascript"],
+                     "question": {"id": str(q_id), "supported_languages": ["python", "javascript"], "is_submitted": True},
+                 })), \
+                 patch.object(TechnicalSubmissionService, "check_idempotency_and_replay", AsyncMock(return_value=(None, False))):
+                with pytest.raises(HTTPException) as exc:
+                    await TechnicalSubmissionService.submit_candidate_code(
+                        token="t" * 24,
+                        language="python",
+                        source_code="def solve(): return 2",
+                        question_id=str(q_id),
+                        idempotency_key="key-2",
+                    )
+                assert exc.value.status_code == 409
+                assert "already been submitted" in exc.value.detail
+
+        run_async(_test())
+
+    def test_28_same_key_replay_returns_original_even_when_locked(self):
+        async def _test():
+            sess_id = uuid.uuid4()
+            q_id = uuid.uuid4()
+            existing = TechnicalCodingSubmissionModel(
+                id=uuid.uuid4(),
+                technical_session_id=sess_id,
+                question_id=q_id,
+                submission_number=1,
+                idempotency_key="same-key-1",
+                candidate_code="def solve(): return 1",
+                programming_language="python",
+                status=SubmissionStatus.GRADED.value,
+                execution_status=ExecutionStatus.SUCCESS.value,
+                grading_status=GradingStatus.PASSED.value,
+                deterministic_score=100,
+                tests_total=2,
+                tests_passed=2,
+                visible_tests_passed=1,
+                visible_tests_total=1,
+                hidden_tests_passed=1,
+                hidden_tests_total=1,
+                candidate_test_results=[],
+            )
+            with patch("services.copilot.src.technical_coding.session_service.TechnicalSessionService.validate_candidate_token", AsyncMock(return_value={
+                "valid": True,
+                "status": TechnicalSessionStatus.IN_PROGRESS.value,
+                "session_id": str(uuid.uuid4()),
+                "technical_session_id": str(sess_id),
+                "languages": ["python"],
+                "question": {"id": str(q_id), "supported_languages": ["python"], "is_submitted": True},
+            })), \
+                 patch.object(TechnicalSubmissionService, "check_idempotency_and_replay", AsyncMock(return_value=(existing, True))):
+                resp = await TechnicalSubmissionService.submit_candidate_code(
+                    token="t" * 24,
+                    language="python",
+                    source_code="def solve(): return 1",
+                    question_id=str(q_id),
+                    idempotency_key="same-key-1",
+                )
+                assert resp.submission_id == str(existing.id)
+                assert resp.status == SubmissionStatus.GRADED.value
+
+        run_async(_test())
+
+    def test_29_concurrent_submissions_with_different_keys_allow_only_one_accepted(self):
+        async def _test():
+            sess_id = uuid.uuid4()
+            q_id = uuid.uuid4()
+            q = make_test_question(sess_id, q_id)
+            persisted = []
+            lock = asyncio.Lock()
+
+            from contextlib import asynccontextmanager
+
+            @asynccontextmanager
+            async def fake_tx():
+                yield MagicMock()
+
+            async def fake_allocate(qid, conn=None):
+                return len(persisted) + 1
+
+            async def fake_get_accepted(**kwargs):
+                return persisted[0] if persisted else None
+
+            async def fake_create(**kwargs):
+                sub = MagicMock(**kwargs)
+                persisted.append(sub)
+                return sub
+
+            async def serialized_call(key: str):
+                async with lock:
+                    return await TechnicalSubmissionService.create_submission_snapshot(
+                        technical_session_id=sess_id,
+                        question_id=q_id,
+                        programming_language="python",
+                        candidate_code=f"print('{key}')",
+                        idempotency_key=key,
+                    )
+
+            with patch("services.copilot.src.technical_coding.submission_service.in_transaction", fake_tx), \
+                 patch.object(TechnicalSubmissionService, "validate_session_and_question_integrity", AsyncMock(return_value=q)), \
+                 patch.object(TechnicalSubmissionService, "check_idempotency_and_replay", AsyncMock(return_value=(None, False))), \
+                 patch.object(TechnicalSubmissionService, "allocate_next_submission_number", side_effect=fake_allocate), \
+                 patch.object(TechnicalSubmissionService, "get_accepted_submission_for_question", side_effect=fake_get_accepted), \
+                 patch("services.copilot.src.technical_coding.submission_service.TechnicalCodingSessionModel.get_or_none", AsyncMock(return_value=None)), \
+                 patch.object(TechnicalCodingSubmissionModel, "create", AsyncMock(side_effect=fake_create)):
+                r1, r2 = await asyncio.gather(
+                    serialized_call("key-a"),
+                    serialized_call("key-b"),
+                    return_exceptions=True,
+                )
+                successes = [r for r in (r1, r2) if not isinstance(r, Exception)]
+                failures = [r for r in (r1, r2) if isinstance(r, Exception)]
+                assert len(successes) == 1, f"Expected 1 success, got failures={failures}"
+                assert len(failures) == 1
+                assert "already been submitted" in str(failures[0])
+
+        asyncio.run(_test())
+
+    def test_30_run_rejected_with_409_after_accepted_submission(self):
+        from services.copilot.src.technical_coding.execution_service import TechnicalExecutionService
+        from services.copilot.src.technical_coding.execution_schemas import CandidateCodeExecutionRequest
+
+        async def _test():
+            svc = TechnicalExecutionService(execution_client=MagicMock())
+            req = CandidateCodeExecutionRequest(token="t" * 24, language="python", source_code="print(1)")
+            with patch(
+                "services.copilot.src.technical_coding.execution_service.TechnicalSessionService.validate_candidate_token",
+                AsyncMock(return_value={
+                    "valid": True,
+                    "status": TechnicalSessionStatus.IN_PROGRESS.value,
+                    "session_id": str(uuid.uuid4()),
+                    "technical_session_id": str(uuid.uuid4()),
+                    "languages": ["python"],
+                    "question": {"id": str(uuid.uuid4()), "supported_languages": ["python"], "is_submitted": True},
+                }),
+            ):
+                with pytest.raises(HTTPException) as exc:
+                    await svc.execute_code(req, client_ip="127.0.0.1")
+                assert exc.value.status_code == 409
+
+        run_async(_test())
+
+    def test_31_lock_hydration_survives_unpublish_republish_and_error_does_not_lock(self):
+        from services.copilot.src.technical_coding.question_service import TechnicalQuestionService
+        from services.copilot.src.technical_coding.session_service import TechnicalSessionService
+
+        async def _test():
+            sess_id = uuid.uuid4()
+            q = make_test_question(sess_id, status=QuestionStatus.PUBLISHED.value)
+            accepted_sub = TechnicalCodingSubmissionModel(
+                id=uuid.uuid4(),
+                technical_session_id=sess_id,
+                question_id=q.id,
+                submission_number=1,
+                status=SubmissionStatus.GRADED.value,
+                submitted_at=datetime.now(timezone.utc),
+            )
+
+            # Republishing still reports is_submitted=True from persisted accepted submission
+            sanitized = TechnicalQuestionService.sanitize_question_for_candidate(
+                q,
+                session_config={"languages": ["python", "javascript"]},
+                accepted_submission=accepted_sub,
+            )
+            assert sanitized["is_submitted"] is True
+            assert sanitized["submission_status"] == SubmissionStatus.GRADED.value
+            assert sanitized["submitted_at"] is not None
+
+            # ERROR submission is NOT accepted, so is_submitted remains False
+            assert SubmissionStatus.ERROR.value not in TechnicalSubmissionService.ACCEPTED_SUBMISSION_STATUSES
+            sanitized_unlocked = TechnicalQuestionService.sanitize_question_for_candidate(
+                q,
+                session_config={"languages": ["python", "javascript"]},
+                accepted_submission=None,
+            )
+            assert sanitized_unlocked["is_submitted"] is False
+
+            # validate_candidate_token hydrates is_submitted=True
+            tech_sess = MagicMock()
+            tech_sess.id = sess_id
+            tech_sess.copilot_session_id = uuid.uuid4()
+            tech_sess.status = TechnicalSessionStatus.IN_PROGRESS.value
+            tech_sess.candidate_token_expires_at = None
+            tech_sess.token_expires_at = None
+            tech_sess.started_at = datetime.now(timezone.utc)
+            tech_sess.configuration = {"languages": ["python"], "query_languages": [], "duration_minutes": 45}
+            parent = MagicMock()
+            parent.technical_coding_enabled = True
+            parent.candidate_name = "Ada"
+            tech_sess.candidate_token_hash = TechnicalSessionService.hash_candidate_token("t" * 24)
+            tech_sess.copilot_session = parent
+
+            with patch("services.copilot.src.technical_coding.session_service.TechnicalCodingSessionModel.get_or_none", MagicMock(return_value=MagicMock(prefetch_related=AsyncMock(return_value=tech_sess)))), \
+                 patch("services.copilot.src.technical_coding.session_service.CopilotSessionModel.get_or_none", AsyncMock(return_value=parent)), \
+                 patch.object(TechnicalQuestionService, "get_published_question_for_session", AsyncMock(return_value=q)), \
+                 patch.object(TechnicalSubmissionService, "get_accepted_submission_for_question", AsyncMock(return_value=accepted_sub)):
+                val = await TechnicalSessionService.validate_candidate_token("t" * 24)
+                assert val["valid"] is True
+                assert val["question"]["is_submitted"] is True
 
         run_async(_test())
 

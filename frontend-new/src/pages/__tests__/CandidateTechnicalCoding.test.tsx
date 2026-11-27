@@ -38,6 +38,10 @@ vi.mock('@monaco-editor/react', () => ({
 describe('CandidateTechnicalCoding Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(copilotApi.validateCandidateToken).mockReset();
+    vi.mocked(copilotApi.bootstrapCandidateWorkspace).mockReset();
+    vi.mocked(copilotApi.executeCandidateCode).mockReset();
+    vi.mocked(copilotApi.submitCandidateCode).mockReset();
     window.location.hash = '';
     window.location.search = '';
     sessionStorage.clear();
@@ -1106,7 +1110,7 @@ describe('CandidateTechnicalCoding Component', () => {
       },
     });
 
-    let resolveSubmission: (val: any) => void = () => {};
+    let resolveSubmission: (val: any) => void = () => { };
     const submissionPromise = new Promise((resolve) => {
       resolveSubmission = resolve;
     });
@@ -1156,7 +1160,8 @@ describe('CandidateTechnicalCoding Component', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
+      expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+      expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument();
       expect(screen.queryByTestId('submission-loading-state')).not.toBeInTheDocument();
     });
   });
@@ -1695,23 +1700,13 @@ describe('CandidateTechnicalCoding Component', () => {
       expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
     });
 
-    // Reopen modal without editing code
+    // Phase 6B: Submit button stays locked after accepted submission (no duplicate submission possible)
+    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+    expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('submit-code-btn'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument();
-      expect(screen.getByTestId('submit-already-submitted-notice')).toBeInTheDocument();
-      expect(screen.getByText('View Submission')).toBeInTheDocument();
-    });
-
-    // Interacting with the modal (clicking View Submission)
-    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('submit-confirm-modal')).not.toBeInTheDocument();
-      // MUST NOT call submitCandidateCode again!
-      expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
-    });
+    expect(screen.queryByTestId('submit-confirm-modal')).toBeNull();
+    // MUST NOT call submitCandidateCode again!
+    expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
   });
 
   it('37. Submission response containing sanitized compilation/runtime error_message renders in console panel', async () => {
@@ -1792,7 +1787,7 @@ describe('CandidateTechnicalCoding Component', () => {
       },
     });
 
-    const subPromise = new Promise(() => {});
+    const subPromise = new Promise(() => { });
     vi.mocked(copilotApi.submitCandidateCode).mockReturnValue(subPromise as any);
 
     const { unmount } = render(
@@ -2083,7 +2078,10 @@ describe('CandidateTechnicalCoding Component', () => {
     });
 
     // Switch to JavaScript
-    fireEvent.click(screen.getByTestId('lang-select-javascript'));
+    await waitFor(() => {
+      fireEvent.click(screen.getByTestId('lang-select-javascript'));
+      expect(screen.getByTestId('lang-select-javascript').className).toContain('border-indigo-500');
+    });
 
     // Submit JavaScript code
     fireEvent.click(screen.getByTestId('submit-code-btn'));
@@ -2288,5 +2286,683 @@ describe('CandidateTechnicalCoding Component', () => {
       expect(screen.getByTestId('submission-status-badge')).toHaveTextContent('PASSED');
       expect(sessionStorage.getItem('candidate_pending_submission')).toBeNull();
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 5 Stage C: Dynamic Language Support & SQL/XQuery Separation
+  // ---------------------------------------------------------------------------
+
+  it.each([
+    ['python', 'python'],
+    ['javascript', 'javascript'],
+    ['java', 'java'],
+    ['csharp', 'csharp'],
+    ['typescript', 'typescript'],
+  ])('46. Executable language %s renders Monaco mode %s with Run and Submit', async (lang, expectedMonaco) => {
+    window.location.hash = `#token=exec-token-${lang}-12345`;
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-exec',
+      candidate_name: 'Candidate',
+      languages: [lang],
+      query_languages: [],
+      question: {
+        id: `q-${lang}`,
+        question_number: 1,
+        title: `${lang} Problem`,
+        description: `Solve in ${lang}.`,
+        supported_languages: [lang],
+        programming_language: lang,
+        starter_code: { [lang]: `// starter ${lang}` },
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/candidate/technical-coding#token=exec-token-${lang}-12345`]}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`lang-select-${lang}`)).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('monaco-editor-mock')).toHaveAttribute('data-language', expectedMonaco);
+    expect(screen.getByTestId('run-code-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('tab-console-stdin')).toBeInTheDocument();
+    expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['sql', 'sql'],
+    ['xquery', 'xml'],
+  ])('47. Query language %s renders Monaco mode %s, hides Run/stdin, and submits without calling Run API', async (qLang, expectedMonaco) => {
+    window.location.hash = `#token=query-token-${qLang}-12345`;
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-query',
+      candidate_name: 'Candidate',
+      languages: [],
+      query_languages: [qLang],
+      question: {
+        id: `q-${qLang}`,
+        question_number: 1,
+        title: `${qLang} Query Problem`,
+        description: `Write a ${qLang} query.`,
+        supported_languages: [qLang],
+        programming_language: qLang,
+        starter_code: { [qLang]: `-- ${qLang} query` },
+      },
+    });
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValue({
+      submission_id: `sub-${qLang}`,
+      submission_number: 1,
+      status: 'GRADED',
+      deterministic_score: null,
+      tests_total: 0,
+      tests_passed: 0,
+      test_results: [],
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/candidate/technical-coding#token=query-token-${qLang}-12345`]}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`lang-select-${qLang}`)).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('monaco-editor-mock')).toHaveAttribute('data-language', expectedMonaco);
+    expect(screen.queryByTestId('run-code-btn')).toBeNull();
+    expect(screen.queryByTestId('tab-console-stdin')).toBeNull();
+    expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.submitCandidateCode).toHaveBeenCalledWith(
+        expect.objectContaining({ language: qLang })
+      );
+    });
+    expect(copilotApi.executeCandidateCode).not.toHaveBeenCalled();
+  });
+
+  it('48. Candidate cannot switch to a language not assigned to the current question and missing language does not default to Python', async () => {
+    window.location.hash = '#token=lang-restrict-token-12345';
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-restrict',
+      candidate_name: 'Candidate',
+      languages: ['python', 'java'],
+      query_languages: [],
+      question: {
+        id: 'q-java-only',
+        question_number: 1,
+        title: 'Java Only Problem',
+        description: 'Write Java.',
+        supported_languages: ['java'],
+        programming_language: 'java',
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=lang-restrict-token-12345']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('lang-select-java')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('lang-select-python')).toBeNull();
+  });
+
+  it('49. Unsupported or empty language configuration does not silently fall back to Python', async () => {
+    window.location.hash = '#token=empty-lang-token-12345';
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-empty-lang',
+      candidate_name: 'Candidate',
+      languages: [],
+      query_languages: [],
+      question: {
+        id: 'q-unsupported',
+        question_number: 1,
+        title: 'Unsupported Lang Problem',
+        description: 'Unsupported.',
+        supported_languages: ['ruby'],
+        programming_language: 'ruby',
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=empty-lang-token-12345']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('unsupported-language-banner')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('lang-select-python')).toBeNull();
+    expect(screen.queryByTestId('run-code-btn')).toBeNull();
+    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+  });
+
+  it('50. Accepted submission disables Run and Submit, and editing code or switching language does not unlock', async () => {
+    window.location.hash = '#token=phase6b-lock-token-1';
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-lock-1',
+      candidate_name: 'Ada',
+      languages: ['python', 'javascript'],
+      question: {
+        id: 'q-lock-1',
+        question_number: 1,
+        title: 'Lock Question',
+        description: 'Solve once.',
+        supported_languages: ['python', 'javascript'],
+      },
+    });
+    vi.mocked(copilotApi.submitCandidateCode).mockResolvedValueOnce({
+      submission_id: 'sub-lock-1',
+      submission_number: 1,
+      status: 'GRADED',
+      grading_status: 'PASSED',
+      deterministic_score: 100,
+      tests_passed: 2,
+      tests_total: 2,
+      test_results: [],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=phase6b-lock-token-1']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+
+    await waitFor(() => expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument());
+    expect(screen.getByTestId('run-code-btn')).toBeDisabled();
+    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+
+    // Edit code and switch language — must stay locked
+    fireEvent.change(screen.getByTestId('monaco-editor-textarea'), { target: { value: 'print(999)' } });
+    fireEvent.click(screen.getByTestId('lang-select-javascript'));
+    expect(screen.getByTestId('run-code-btn')).toBeDisabled();
+    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+  });
+
+  it('51. Page refresh restores persisted server lock, and republishing the same submitted question keeps it locked', async () => {
+    window.location.hash = '#token=phase6b-refresh-lock';
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-lock-2',
+      candidate_name: 'Ada',
+      languages: ['python'],
+      question: {
+        id: 'q-lock-2',
+        question_number: 1,
+        title: 'Previously Submitted',
+        description: 'Already submitted.',
+        supported_languages: ['python'],
+        is_submitted: true,
+        submission_status: 'GRADED',
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=phase6b-refresh-lock']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument());
+    expect(screen.getByTestId('run-code-btn')).toBeDisabled();
+    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+  });
+
+  it('52. Publishing a new question clears stale results and unlocks for the new question', async () => {
+    const OriginalWebSocket = globalThis.WebSocket;
+    let capturedWs: any = null;
+    class MockWS {
+      onmessage: any = null;
+      onerror: any = null;
+      onclose: any = null;
+      onopen: any = null;
+      readyState = 1;
+      constructor() {
+        capturedWs = this;
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+    (globalThis as any).WebSocket = MockWS;
+
+    try {
+      window.location.hash = '#token=phase6b-next-q';
+      vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+        valid: true,
+        status: 'IN_PROGRESS',
+        session_id: 'sess-next-q',
+        candidate_name: 'Ada',
+        languages: ['python'],
+        question: {
+          id: 'q-1',
+          question_number: 1,
+          title: 'First Question',
+          description: 'Q1',
+          supported_languages: ['python'],
+          is_submitted: true,
+          submission_status: 'GRADED',
+        },
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/candidate/technical-coding#token=phase6b-next-q']}>
+          <CandidateTechnicalCoding />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument());
+      await waitFor(() => expect(capturedWs).not.toBeNull());
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_coding.question_published',
+          data: {
+            question: {
+              id: 'q-2',
+              question_number: 2,
+              title: 'Second Question',
+              description: 'Q2',
+              supported_languages: ['python'],
+              is_submitted: false,
+            },
+          },
+        }),
+      });
+
+      await waitFor(() => expect(screen.getByText(/Second Question/i)).toBeInTheDocument());
+      expect(screen.queryByTestId('question-submitted-lock-banner')).toBeNull();
+      expect(screen.getByTestId('run-code-btn')).not.toBeDisabled();
+      expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
+    } finally {
+      globalThis.WebSocket = OriginalWebSocket;
+    }
+  });
+
+  it('53. Initial PAUSED status disables Run/Submit, RESUME does not unlock submitted question, and END blocks permanently', async () => {
+    const OriginalWebSocket = globalThis.WebSocket;
+    let capturedWs: any = null;
+    class MockWS {
+      onmessage: any = null;
+      onerror: any = null;
+      onclose: any = null;
+      onopen: any = null;
+      readyState = 1;
+      constructor() {
+        capturedWs = this;
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+    (globalThis as any).WebSocket = MockWS;
+
+    try {
+      window.location.hash = '#token=phase6b-pause-resume-end';
+      vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+        valid: true,
+        status: 'PAUSED',
+        session_id: 'sess-pause',
+        candidate_name: 'Ada',
+        languages: ['python'],
+        question: {
+          id: 'q-paused-locked',
+          question_number: 1,
+          title: 'Paused Locked',
+          description: 'Paused and already submitted.',
+          supported_languages: ['python'],
+          is_submitted: true,
+        },
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/candidate/technical-coding#token=phase6b-pause-resume-end']}>
+          <CandidateTechnicalCoding />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => expect(screen.getByTestId('round-paused-banner')).toBeInTheDocument());
+      expect(screen.getByTestId('run-code-btn')).toBeDisabled();
+      expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+
+      await waitFor(() => expect(capturedWs).not.toBeNull());
+      capturedWs.onmessage?.({ data: JSON.stringify({ type: 'technical_coding.round_resumed', data: {} }) });
+
+      await waitFor(() => expect(screen.queryByTestId('round-paused-banner')).toBeNull());
+      // Still locked because is_submitted is true
+      expect(screen.getByTestId('run-code-btn')).toBeDisabled();
+      expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+
+      capturedWs.onmessage?.({ data: JSON.stringify({ type: 'technical_coding.round_ended', data: {} }) });
+      await waitFor(() => expect(screen.getByTestId('candidate-state-ineligible')).toBeInTheDocument());
+    } finally {
+      globalThis.WebSocket = OriginalWebSocket;
+    }
+  });
+
+  it('54. Delayed Run response and error for Q1 arriving after Q2 is published do not appear on Q2', async () => {
+    const OriginalWebSocket = globalThis.WebSocket;
+    let capturedWs: any = null;
+    class MockWS {
+      onmessage: any = null;
+      onerror: any = null;
+      onclose: any = null;
+      onopen: any = null;
+      readyState = 1;
+      constructor() {
+        capturedWs = this;
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+    (globalThis as any).WebSocket = MockWS;
+
+    try {
+      window.location.hash = '#token=phase6c1-stale-run';
+      vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+        valid: true,
+        status: 'IN_PROGRESS',
+        session_id: 'sess-stale-run',
+        candidate_name: 'Ada',
+        languages: ['python'],
+        question: {
+          id: 'q-1',
+          question_number: 1,
+          title: 'Q1 Run',
+          description: 'Q1',
+          supported_languages: ['python'],
+          starter_code: { python: 'print("q1")' },
+        },
+      });
+
+      let resolveRun!: (v: any) => void;
+      vi.mocked(copilotApi.executeCandidateCode).mockImplementationOnce(
+        () => new Promise((resolve) => { resolveRun = resolve; })
+      );
+
+      render(
+        <MemoryRouter initialEntries={['/candidate/technical-coding#token=phase6c1-stale-run']}>
+          <CandidateTechnicalCoding />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => expect(screen.getByTestId('run-code-btn')).not.toBeDisabled());
+      fireEvent.click(screen.getByTestId('run-code-btn'));
+      await waitFor(() => expect(copilotApi.executeCandidateCode).toHaveBeenCalledTimes(1));
+
+      await waitFor(() => expect(capturedWs).not.toBeNull());
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_coding.question_published',
+          data: {
+            question: {
+              id: 'q-2',
+              question_number: 2,
+              title: 'Q2 Active',
+              description: 'Q2',
+              supported_languages: ['python'],
+              starter_code: { python: 'print("q2")' },
+            },
+          },
+        }),
+      });
+      await waitFor(() => expect(screen.getByText(/Q2 Active/i)).toBeInTheDocument());
+
+      // Now resolve Q1's delayed Run response — must be ignored
+      await act(async () => {
+        resolveRun({ status: 'ACCEPTED', stdout: 'STALE_Q1_OUTPUT', exit_code: 0 });
+      });
+      expect(screen.queryByText(/STALE_Q1_OUTPUT/)).toBeNull();
+      expect(screen.queryByTestId('execution-status-badge')).toBeNull();
+
+      // Also test stale Run rejection
+      let rejectRun!: (e: any) => void;
+      vi.mocked(copilotApi.executeCandidateCode).mockImplementationOnce(
+        () => new Promise((_, reject) => { rejectRun = reject; })
+      );
+      fireEvent.click(screen.getByTestId('run-code-btn'));
+      await waitFor(() => expect(copilotApi.executeCandidateCode).toHaveBeenCalledTimes(2));
+
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_coding.question_published',
+          data: {
+            question: {
+              id: 'q-3',
+              question_number: 3,
+              title: 'Q3 Active',
+              description: 'Q3',
+              supported_languages: ['python'],
+              starter_code: { python: 'print("q3")' },
+            },
+          },
+        }),
+      });
+      await waitFor(() => expect(screen.getByText(/Q3 Active/i)).toBeInTheDocument());
+
+      await act(async () => {
+        rejectRun(new Error('STALE_Q2_RUN_ERROR'));
+      });
+      expect(screen.queryByText(/STALE_Q2_RUN_ERROR/)).toBeNull();
+    } finally {
+      globalThis.WebSocket = OriginalWebSocket;
+    }
+  });
+
+  it('55. Delayed Submit response and error for Q1 arriving after Q2 is published do not lock Q2', async () => {
+    const OriginalWebSocket = globalThis.WebSocket;
+    let capturedWs: any = null;
+    class MockWS {
+      onmessage: any = null;
+      onerror: any = null;
+      onclose: any = null;
+      onopen: any = null;
+      readyState = 1;
+      constructor() {
+        capturedWs = this;
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+    (globalThis as any).WebSocket = MockWS;
+
+    try {
+      window.location.hash = '#token=phase6c1-stale-submit';
+      vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+        valid: true,
+        status: 'IN_PROGRESS',
+        session_id: 'sess-stale-sub',
+        candidate_name: 'Ada',
+        languages: ['python'],
+        question: {
+          id: 'q-1',
+          question_number: 1,
+          title: 'Q1 Submit',
+          description: 'Q1',
+          supported_languages: ['python'],
+          starter_code: { python: 'print("q1")' },
+        },
+      });
+
+      let resolveSubmit!: (v: any) => void;
+      vi.mocked(copilotApi.submitCandidateCode).mockImplementationOnce(
+        () => new Promise((resolve) => { resolveSubmit = resolve; })
+      );
+
+      render(
+        <MemoryRouter initialEntries={['/candidate/technical-coding#token=phase6c1-stale-submit']}>
+          <CandidateTechnicalCoding />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled());
+      fireEvent.click(screen.getByTestId('submit-code-btn'));
+      await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+      await waitFor(() => expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1));
+
+      await waitFor(() => expect(capturedWs).not.toBeNull());
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_coding.question_published',
+          data: {
+            question: {
+              id: 'q-2',
+              question_number: 2,
+              title: 'Q2 Unlocked',
+              description: 'Q2',
+              supported_languages: ['python'],
+              starter_code: { python: 'print("q2")' },
+              is_submitted: false,
+            },
+          },
+        }),
+      });
+      await waitFor(() => expect(screen.getByText(/Q2 Unlocked/i)).toBeInTheDocument());
+
+      // Delayed Q1 accepted submission resolves — must NOT lock Q2 or show Q1 badge
+      await act(async () => {
+        resolveSubmit({
+          submission_id: 'sub-q1-late',
+          submission_number: 1,
+          status: 'GRADED',
+          grading_status: 'PASSED',
+          deterministic_score: 100,
+          tests_passed: 1,
+          tests_total: 1,
+          test_results: [],
+        });
+      });
+      expect(screen.queryByTestId('question-submitted-lock-banner')).toBeNull();
+      expect(screen.queryByTestId('submission-tab-badge')).toBeNull();
+      expect(screen.getByTestId('run-code-btn')).not.toBeDisabled();
+      expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
+
+      // Also test stale Submit rejection
+      let rejectSubmit!: (e: any) => void;
+      vi.mocked(copilotApi.submitCandidateCode).mockImplementationOnce(
+        () => new Promise((_, reject) => { rejectSubmit = reject; })
+      );
+      fireEvent.click(screen.getByTestId('submit-code-btn'));
+      await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+      await waitFor(() => expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(2));
+
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_coding.question_published',
+          data: {
+            question: {
+              id: 'q-3',
+              question_number: 3,
+              title: 'Q3 Unlocked',
+              description: 'Q3',
+              supported_languages: ['python'],
+              starter_code: { python: 'print("q3")' },
+              is_submitted: false,
+            },
+          },
+        }),
+      });
+      await waitFor(() => expect(screen.getByText(/Q3 Unlocked/i)).toBeInTheDocument());
+
+      await act(async () => {
+        rejectSubmit(new Error('STALE_Q2_SUBMIT_ERROR'));
+      });
+      expect(screen.queryByText(/STALE_Q2_SUBMIT_ERROR/)).toBeNull();
+    } finally {
+      globalThis.WebSocket = OriginalWebSocket;
+    }
+  });
+
+  it('56. Older WebSocket question_published event does not replace a newer question', async () => {
+    const OriginalWebSocket = globalThis.WebSocket;
+    let capturedWs: any = null;
+    class MockWS {
+      onmessage: any = null;
+      onerror: any = null;
+      onclose: any = null;
+      onopen: any = null;
+      readyState = 1;
+      constructor() {
+        capturedWs = this;
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+    (globalThis as any).WebSocket = MockWS;
+
+    try {
+      window.location.hash = '#token=phase6c1-ws-order';
+      vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+        valid: true,
+        status: 'IN_PROGRESS',
+        session_id: 'sess-ws-order',
+        candidate_name: 'Ada',
+        languages: ['python'],
+        question: {
+          id: 'q-newer',
+          question_number: 2,
+          title: 'Newer Question',
+          description: 'Newer',
+          supported_languages: ['python'],
+          published_at: '2026-11-27T12:00:00Z',
+        },
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/candidate/technical-coding#token=phase6c1-ws-order']}>
+          <CandidateTechnicalCoding />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => expect(screen.getByText(/Newer Question/i)).toBeInTheDocument());
+      await waitFor(() => expect(capturedWs).not.toBeNull());
+
+      // Stale older event must be ignored
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_coding.question_published',
+          data: {
+            question: {
+              id: 'q-older',
+              question_number: 1,
+              title: 'Older Question',
+              description: 'Older',
+              supported_languages: ['python'],
+              published_at: '2026-11-27T11:00:00Z',
+            },
+          },
+        }),
+      });
+
+      expect(screen.getByText(/Newer Question/i)).toBeInTheDocument();
+      expect(screen.queryByText(/Older Question/i)).toBeNull();
+    } finally {
+      globalThis.WebSocket = OriginalWebSocket;
+    }
   });
 });

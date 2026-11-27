@@ -1,3 +1,4 @@
+import inspect
 import uuid
 import secrets
 import hashlib
@@ -5,10 +6,33 @@ import hmac
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, Union
 from loguru import logger
-from services.copilot.src.technical_coding.constants import TechnicalSessionStatus
+from services.copilot.src.technical_coding.constants import (
+    TechnicalSessionStatus,
+    ProgrammingLanguage,
+    DEFAULT_LANGUAGES,
+    DEFAULT_CANDIDATE_LINK_EXPIRY_MINUTES,
+    MIN_QUESTIONS,
+    MAX_QUESTIONS,
+)
+from services.copilot.src.technical_coding.jd_analyzer import analyze_jd_for_coding
 from services.copilot.src.technical_coding.schemas import TechnicalCodingConfig
 from services.copilot.src.technical_coding.models import TechnicalCodingSessionModel
 from services.copilot.src.models.copilot import CopilotSessionModel
+
+
+JD_MANAGED_CONFIG_KEYS = {
+    "enabled",
+    "query_languages",
+    "languages",
+    "difficulty",
+    "number_of_questions",
+    "topics",
+    "original_technologies",
+    "non_coding_skills",
+    "jd_experience_years",
+    "questions_per_topic",
+    "jd_derived",
+}
 
 
 class TechnicalSessionService:
@@ -16,6 +40,64 @@ class TechnicalSessionService:
     Manages the lifecycle, configuration, and state transitions of Technical Coding Sessions.
     Guarantees strict 1:1 relationship with Copilot sessions and idempotent initialization.
     """
+
+    @staticmethod
+    async def refresh_jd_derived_config_if_needed(
+        tech_session: TechnicalCodingSessionModel,
+        parent_jd: Optional[str] = None,
+    ) -> TechnicalCodingSessionModel:
+        """
+        Refreshes legacy (non-JD-derived) session configuration from the parent Copilot JD
+        by merging only JD_MANAGED_CONFIG_KEYS and preserving all other keys (e.g. token metadata,
+        custom keys) and all existing session artifacts.
+        """
+        existing_cfg = dict(tech_session.configuration or {})
+        if existing_cfg.get("jd_derived"):
+            return tech_session
+
+        jd_text = parent_jd
+        if jd_text is None:
+            parent = await CopilotSessionModel.get_or_none(session_id=tech_session.copilot_session_id)
+            if not parent:
+                return tech_session
+            jd_text = parent.jd
+
+        derived = TechnicalSessionService.build_jd_derived_config(jd_text)
+        derived_dict = derived.model_dump() if hasattr(derived, "model_dump") else derived.dict()
+        merged = dict(existing_cfg)
+        for key in JD_MANAGED_CONFIG_KEYS:
+            if key in derived_dict:
+                merged[key] = derived_dict[key]
+        tech_session.configuration = merged
+        save_res = tech_session.save(update_fields=["configuration"])
+        if inspect.isawaitable(save_res):
+            await save_res
+        return tech_session
+
+    @staticmethod
+    def build_jd_derived_config(jd: Optional[str]) -> TechnicalCodingConfig:
+        """
+        Builds a TechnicalCodingConfig derived exclusively from the Job Description.
+        Never reads or accepts candidate resume data.
+        """
+        analysis = analyze_jd_for_coding(jd)
+        supported_exec_langs = {lang.value for lang in ProgrammingLanguage}
+        exec_langs = [lang for lang in analysis.executable_languages if lang in supported_exec_langs]
+
+        planned_questions = max(MIN_QUESTIONS, min(analysis.recommended_number_of_questions, MAX_QUESTIONS))
+        return TechnicalCodingConfig(
+            enabled=True,
+            query_languages=analysis.query_languages,
+            languages=exec_langs,
+            difficulty=analysis.difficulty,
+            number_of_questions=planned_questions,
+            topics=analysis.coding_topics,
+            original_technologies=analysis.original_technologies,
+            non_coding_skills=analysis.non_coding_skills,
+            jd_experience_years=analysis.jd_experience_years,
+            questions_per_topic=analysis.questions_per_topic,
+            jd_derived=True,
+        )
 
     @staticmethod
     async def create_or_get_technical_session(
@@ -31,6 +113,7 @@ class TechnicalSessionService:
         # Check for existing record
         existing = await TechnicalCodingSessionModel.get_or_none(copilot_session_id=sid)
         if existing:
+            await TechnicalSessionService.refresh_jd_derived_config_if_needed(existing)
             logger.info(f"[TechnicalCoding] Session already exists for copilot_session {sid}: {existing.id} (status={existing.status})")
             return existing
 
@@ -40,17 +123,9 @@ class TechnicalSessionService:
             logger.warning(f"[TechnicalCoding] Cannot create technical session: CopilotSessionModel '{sid}' not found")
             return None
 
-        # Normalize configuration
-        if config is None:
-            config_dict = TechnicalCodingConfig(enabled=True).model_dump() if hasattr(TechnicalCodingConfig, "model_dump") else TechnicalCodingConfig(enabled=True).dict()
-        elif isinstance(config, TechnicalCodingConfig):
-            config_dict = config.model_dump() if hasattr(config, "model_dump") else config.dict()
-        elif isinstance(config, dict):
-            # Validate through Pydantic
-            validated = TechnicalCodingConfig(**config)
-            config_dict = validated.model_dump() if hasattr(validated, "model_dump") else validated.dict()
-        else:
-            config_dict = {}
+        # Always derive configuration exclusively from JD (ignore any caller-supplied overrides)
+        derived = TechnicalSessionService.build_jd_derived_config(copilot_parent.jd)
+        config_dict = derived.model_dump() if hasattr(derived, "model_dump") else derived.dict()
 
         try:
             tech_session = await TechnicalCodingSessionModel.create(
@@ -75,7 +150,10 @@ class TechnicalSessionService:
     ) -> Optional[TechnicalCodingSessionModel]:
         """Retrieves the associated TechnicalCodingSessionModel for a given copilot_session_id."""
         sid = uuid.UUID(str(copilot_session_id))
-        return await TechnicalCodingSessionModel.get_or_none(copilot_session_id=sid)
+        session = await TechnicalCodingSessionModel.get_or_none(copilot_session_id=sid)
+        if session:
+            await TechnicalSessionService.refresh_jd_derived_config_if_needed(session)
+        return session
 
     @staticmethod
     async def is_technical_round_enabled(
@@ -103,7 +181,7 @@ class TechnicalSessionService:
     @staticmethod
     async def generate_candidate_link(
         copilot_session_id: Union[str, uuid.UUID],
-        duration_minutes: int = 120,
+        duration_minutes: int = DEFAULT_CANDIDATE_LINK_EXPIRY_MINUTES,
         base_url: str = "",
     ) -> Dict[str, Any]:
         """
@@ -118,7 +196,7 @@ class TechnicalSessionService:
         if not session:
             raise ValueError(f"Cannot generate candidate link: Copilot session {sid} not found")
 
-        # Duration validation: minimum 15 mins, maximum 72 hours (4320 mins), default 120
+        # Duration validation: minimum 15 mins, maximum 72 hours (4320 mins), default 75
         safe_duration = max(15, min(duration_minutes, 4320))
         now_utc = datetime.now(timezone.utc)
         expires_at = now_utc + timedelta(minutes=safe_duration)
@@ -334,7 +412,16 @@ class TechnicalSessionService:
             if hasattr(session, "id") and session.id:
                 published_q = await TechnicalQuestionService.get_published_question_for_session(session.id)
                 if published_q:
-                    sanitized_q = TechnicalQuestionService.sanitize_question_for_candidate(published_q)
+                    from services.copilot.src.technical_coding.submission_service import TechnicalSubmissionService
+                    accepted_sub = await TechnicalSubmissionService.get_accepted_submission_for_question(
+                        technical_session_id=session.id,
+                        question_id=published_q.id,
+                    )
+                    sanitized_q = TechnicalQuestionService.sanitize_question_for_candidate(
+                        published_q,
+                        session_config=cfg,
+                        accepted_submission=accepted_sub,
+                    )
         except Exception as q_err:
             logger.debug(f"[CandidateAuth] Notice while fetching published question: {q_err}")
             sanitized_q = None
@@ -345,7 +432,8 @@ class TechnicalSessionService:
             "session_id": str(session.copilot_session_id),
             "technical_session_id": str(session.id),
             "candidate_name": getattr(copilot_parent, "candidate_name", None) or "Candidate",
-            "languages": cfg.get("languages", ["python", "javascript"]),
+            "languages": cfg.get("languages") or [],
+            "query_languages": cfg.get("query_languages") or [],
             "duration_minutes": cfg.get("duration_minutes", 45),
             "started_at": session.started_at.isoformat() if session.started_at else None,
             "expires_at": session.token_expires_at.isoformat() if session.token_expires_at else None,

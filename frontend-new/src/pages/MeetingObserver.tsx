@@ -11,13 +11,6 @@ import {
   ChevronUp,
   ArrowRight,
   Code2,
-  Link as LinkIcon,
-  Copy,
-  Check,
-  RefreshCw,
-  Trash2,
-  Clock,
-  Loader2,
 } from 'lucide-react';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
@@ -29,9 +22,6 @@ import {
   startCopilot,
   joinCopilotMeeting,
   getActiveCopilotSession,
-  generateCandidateLink,
-  getCandidateLinkStatus,
-  revokeCandidateLink,
   type ActiveCopilotSessionResponse,
 } from '../api/copilot';
 import { useAuth } from '../context/AuthContext';
@@ -53,11 +43,6 @@ const schema = zod.object({
   resume: zod.string().min(10, 'Resume text is required (upload a file or paste text below).'),
   custom_prompt: zod.string().optional(),
   technical_coding_enabled: zod.boolean().optional(),
-  coding_languages: zod.array(zod.string()).optional(),
-  coding_difficulty: zod.enum(['easy', 'medium', 'hard']).optional(),
-  coding_questions_count: zod.number().min(1, 'At least 1 question is required').max(5, 'Maximum 5 questions').optional(),
-  coding_topics: zod.string().optional(),
-  coding_duration_minutes: zod.number().min(5, 'Minimum 5 minutes').max(180, 'Maximum 180 minutes').optional().nullable(),
 });
 
 type FormData = zod.infer<typeof schema>;
@@ -95,7 +80,6 @@ export const MeetingObserver: React.FC = () => {
     register,
     handleSubmit,
     setValue,
-    watch,
     formState: { errors },
   } = useForm<FormData>({
     resolver: zodResolver(schema),
@@ -107,116 +91,8 @@ export const MeetingObserver: React.FC = () => {
       resume: '',
       custom_prompt: DEFAULT_COPILOT_PROMPT,
       technical_coding_enabled: false,
-      coding_languages: ['python', 'javascript'],
-      coding_difficulty: 'medium',
-      coding_questions_count: 2,
-      coding_topics: '',
-      coding_duration_minutes: 45,
     },
   });
-
-  const technicalCodingEnabled = watch('technical_coding_enabled');
-
-  // Candidate Access Link State (Phase 2)
-  const [createdSessionId, setCreatedSessionId] = useState<string | null>(null);
-  const [candidateLink, setCandidateLink] = useState<string | null>(null);
-  const [linkStatus, setLinkStatus] = useState<string>('NOT_GENERATED');
-  const [linkExpiresAt, setLinkExpiresAt] = useState<string | null>(null);
-  const [linkDurationMinutes, setLinkDurationMinutes] = useState<number>(120);
-  const [isGeneratingLink, setIsGeneratingLink] = useState<boolean>(false);
-  const [isRevokingLink, setIsRevokingLink] = useState<boolean>(false);
-  const [linkError, setLinkError] = useState<string | null>(null);
-  const [linkCopied, setLinkCopied] = useState<boolean>(false);
-
-  useEffect(() => {
-    const sid = createdSessionId || activeSession?.session_id;
-    if (technicalCodingEnabled && sid && !candidateLink) {
-      getCandidateLinkStatus(sid)
-        .then((res) => {
-          if (res) {
-            setLinkStatus(res.status || 'NOT_GENERATED');
-            setLinkExpiresAt(res.expires_at || null);
-          }
-        })
-        .catch(() => {
-          // ignore background status lookup failure
-        });
-    }
-  }, [technicalCodingEnabled, createdSessionId, activeSession?.session_id, candidateLink]);
-
-  const handleGenerateLink = async () => {
-    setIsGeneratingLink(true);
-    setLinkError(null);
-    try {
-      let targetSessionId = createdSessionId || activeSession?.session_id;
-      if (!targetSessionId) {
-        const currentValues = watch();
-        const startPayload: any = {
-          jd: currentValues.jd || 'Technical Interview Session',
-          resume: currentValues.resume || 'Candidate Resume',
-          custom_prompt: currentValues.custom_prompt || DEFAULT_COPILOT_PROMPT,
-          candidate_name: currentValues.candidate_name?.trim() || 'Candidate',
-          interviewer: currentValues.interviewer?.trim() || undefined,
-          technical_coding_enabled: true,
-          technical_coding: {
-            enabled: true,
-            languages: currentValues.coding_languages && currentValues.coding_languages.length > 0 ? currentValues.coding_languages : ['python', 'javascript'],
-            difficulty: currentValues.coding_difficulty || 'medium',
-            number_of_questions: Number(currentValues.coding_questions_count) || 2,
-            topics: currentValues.coding_topics ? currentValues.coding_topics.split(',').map((t) => t.trim()).filter(Boolean) : undefined,
-            duration_minutes: currentValues.coding_duration_minutes ? Number(currentValues.coding_duration_minutes) : undefined,
-          },
-        };
-        const initRes = await startCopilot(startPayload);
-        targetSessionId = initRes.session_id;
-        setCreatedSessionId(initRes.session_id);
-      }
-
-      const res = await generateCandidateLink(targetSessionId, linkDurationMinutes);
-      const fullUrl = res.candidate_url.startsWith('http')
-        ? res.candidate_url
-        : `${window.location.origin}${res.candidate_url}`;
-
-      setCandidateLink(fullUrl);
-      setLinkStatus('ACTIVE');
-      setLinkExpiresAt(res.expires_at);
-    } catch (err: any) {
-      console.error('Failed to generate candidate link:', err);
-      setLinkError(err.response?.data?.detail || err.message || 'Failed to generate candidate link');
-    } finally {
-      setIsGeneratingLink(false);
-    }
-  };
-
-  const handleRevokeLink = async () => {
-    const targetSessionId = createdSessionId || activeSession?.session_id;
-    if (!targetSessionId) return;
-
-    setIsRevokingLink(true);
-    setLinkError(null);
-    try {
-      await revokeCandidateLink(targetSessionId);
-      setCandidateLink(null);
-      setLinkStatus('REVOKED');
-    } catch (err: any) {
-      console.error('Failed to revoke candidate link:', err);
-      setLinkError(err.response?.data?.detail || err.message || 'Failed to revoke candidate link');
-    } finally {
-      setIsRevokingLink(false);
-    }
-  };
-
-  const handleCopyLink = async () => {
-    if (!candidateLink) return;
-    try {
-      await navigator.clipboard.writeText(candidateLink);
-      setLinkCopied(true);
-      setTimeout(() => setLinkCopied(false), 2000);
-    } catch {
-      setLinkCopied(true);
-      setTimeout(() => setLinkCopied(false), 2000);
-    }
-  };
 
   const checkActiveSession = useCallback(async () => {
     setIsCheckingActive(true);
@@ -306,21 +182,6 @@ export const MeetingObserver: React.FC = () => {
         candidate_name: data.candidate_name.trim(),
         technical_coding_enabled: Boolean(data.technical_coding_enabled),
       };
-
-      if (createdSessionId) {
-        startPayload.session_id = createdSessionId;
-      }
-
-      if (data.technical_coding_enabled) {
-        startPayload.technical_coding = {
-          enabled: true,
-          languages: data.coding_languages && data.coding_languages.length > 0 ? data.coding_languages : ['python', 'javascript'],
-          difficulty: data.coding_difficulty || 'medium',
-          number_of_questions: Number(data.coding_questions_count) || 2,
-          topics: data.coding_topics ? data.coding_topics.split(',').map((t) => t.trim()).filter(Boolean) : undefined,
-          duration_minutes: data.coding_duration_minutes ? Number(data.coding_duration_minutes) : undefined,
-        };
-      }
 
       const copilotResponse = await startCopilot(startPayload);
 
@@ -533,260 +394,6 @@ export const MeetingObserver: React.FC = () => {
                 <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
               </label>
             </div>
-
-            {/* Expanded Configuration Fields (Visible only when enabled) */}
-            {technicalCodingEnabled && (
-              <div data-testid="technical-coding-fields" className="pt-3 border-t border-indigo-100/80 space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Supported Programming Languages */}
-                  <div className="space-y-2">
-                    <label className="block text-xs font-semibold text-gray-700">
-                      Supported Languages
-                    </label>
-                    <div className="flex items-center gap-4 pt-1">
-                      <label className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          value="python"
-                          defaultChecked
-                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                          {...register('coding_languages')}
-                        />
-                        <span className="font-medium">Python</span>
-                      </label>
-                      <label className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          value="javascript"
-                          defaultChecked
-                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                          {...register('coding_languages')}
-                        />
-                        <span className="font-medium">JavaScript</span>
-                      </label>
-                    </div>
-                    {errors.coding_languages && (
-                      <p className="text-xs text-red-600">{errors.coding_languages.message}</p>
-                    )}
-                  </div>
-
-                  {/* Difficulty */}
-                  <div className="space-y-1.5">
-                    <label htmlFor="coding_difficulty" className="block text-xs font-semibold text-gray-700">
-                      Problem Difficulty
-                    </label>
-                    <select
-                      id="coding_difficulty"
-                      className="w-full text-xs rounded-lg border border-border-gray bg-white px-3 py-2 text-gray-900 shadow-xs focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                      {...register('coding_difficulty')}
-                    >
-                      <option value="easy">Easy</option>
-                      <option value="medium">Medium</option>
-                      <option value="hard">Hard</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Number of Questions */}
-                  <div className="space-y-1.5">
-                    <Input
-                      label="Number of Questions (1-5)"
-                      id="coding_questions_count"
-                      type="number"
-                      min={1}
-                      max={5}
-                      placeholder="2"
-                      error={errors.coding_questions_count?.message}
-                      {...register('coding_questions_count', { valueAsNumber: true })}
-                    />
-                  </div>
-
-                  {/* Optional Duration */}
-                  <div className="space-y-1.5">
-                    <Input
-                      label="Coding Round Duration (Minutes, Optional)"
-                      id="coding_duration_minutes"
-                      type="number"
-                      min={5}
-                      max={180}
-                      placeholder="e.g. 45"
-                      error={errors.coding_duration_minutes?.message}
-                      {...register('coding_duration_minutes', {
-                        setValueAs: (v) => (v === '' || v === null || v === undefined || isNaN(v) ? null : Number(v)),
-                      })}
-                    />
-                  </div>
-                </div>
-
-                {/* Preferred Topics */}
-                <div className="space-y-1.5">
-                  <Input
-                    label="Preferred Topics (Optional)"
-                    id="coding_topics"
-                    placeholder="e.g. Data Structures, Algorithms, String Manipulation"
-                    error={errors.coding_topics?.message}
-                    {...register('coding_topics')}
-                  />
-                  <p className="text-[11px] text-muted-gray">
-                    Comma-separated topics or architectural themes to tailor coding problem generation.
-                  </p>
-                </div>
-
-                {/* Candidate Access Link Management (Phase 2) */}
-                <div
-                  data-testid="candidate-link-management-panel"
-                  className="pt-4 mt-2 border-t border-indigo-100 space-y-3 bg-white/70 p-3.5 rounded-xl border"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <LinkIcon className="h-4 w-4 text-indigo-600 shrink-0" />
-                      <span className="text-xs font-bold text-gray-900">
-                        Candidate Temporary Access Link
-                      </span>
-                    </div>
-
-                    {/* Status Badge */}
-                    <div data-testid="candidate-link-status-badge">
-                      {linkStatus === 'ACTIVE' && (
-                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          Active
-                        </span>
-                      )}
-                      {linkStatus === 'EXPIRED' && (
-                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                          Expired
-                        </span>
-                      )}
-                      {linkStatus === 'REVOKED' && (
-                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-red-100 text-red-800 border border-red-200">
-                          Revoked
-                        </span>
-                      )}
-                      {(linkStatus === 'NOT_GENERATED' || !linkStatus) && (
-                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-gray-100 text-gray-600 border border-gray-200">
-                          Not Generated
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {linkError && (
-                    <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
-                      <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                      <span>{linkError}</span>
-                    </div>
-                  )}
-
-                  {candidateLink ? (
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          readOnly
-                          value={candidateLink}
-                          data-testid="candidate-link-input"
-                          className="w-full text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 select-all"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleCopyLink}
-                          data-testid="copy-candidate-link-btn"
-                          className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition-colors shadow-xs"
-                        >
-                          {linkCopied ? (
-                            <>
-                              <Check className="h-3.5 w-3.5" />
-                              Copied!
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              Copy Link
-                            </>
-                          )}
-                        </button>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[11px] text-muted-gray pt-1">
-                        <span className="flex items-center gap-1 text-slate-600 font-medium">
-                          <Clock className="h-3.5 w-3.5 text-slate-400" />
-                          {linkExpiresAt ? `Expires: ${new Date(linkExpiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `Valid for ${linkDurationMinutes} minutes`}
-                        </span>
-                        <span className="text-[10px] text-amber-700 font-medium bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
-                          Token hidden after navigation
-                        </span>
-                      </div>
-                    </div>
-                  ) : linkStatus === 'ACTIVE' ? (
-                    <p className="text-xs text-slate-600">
-                      An active temporary link has been issued for this session. The secret token is hidden for security. Click <span className="font-semibold text-slate-800">Regenerate Link</span> if you need a new shareable link.
-                    </p>
-                  ) : (
-                    <p className="text-xs text-slate-500">
-                      Generate a temporary, secure access link allowing the candidate to enter the technical coding round directly without creating an account.
-                    </p>
-                  )}
-
-                  {/* Actions Bar */}
-                  <div className="flex items-center justify-between pt-2">
-                    <div className="flex items-center gap-2">
-                      <label htmlFor="link-duration-select" className="text-[11px] font-medium text-slate-600">
-                        Link Expiry:
-                      </label>
-                      <select
-                        id="link-duration-select"
-                        value={linkDurationMinutes}
-                        onChange={(e) => setLinkDurationMinutes(Number(e.target.value))}
-                        disabled={isGeneratingLink || isRevokingLink}
-                        className="text-xs rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-700 shadow-2xs focus:border-indigo-500 focus:outline-hidden"
-                      >
-                        <option value={60}>1 hour</option>
-                        <option value={120}>2 hours (Default)</option>
-                        <option value={240}>4 hours</option>
-                        <option value={1440}>24 hours</option>
-                      </select>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {linkStatus === 'ACTIVE' && (
-                        <button
-                          type="button"
-                          onClick={handleRevokeLink}
-                          disabled={isRevokingLink || isGeneratingLink}
-                          data-testid="revoke-candidate-link-btn"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border border-red-200 text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50"
-                        >
-                          {isRevokingLink ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3 w-3" />
-                          )}
-                          Revoke
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={handleGenerateLink}
-                        disabled={isGeneratingLink || isRevokingLink}
-                        data-testid="generate-candidate-link-btn"
-                        className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors disabled:opacity-50"
-                      >
-                        {isGeneratingLink ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : linkStatus === 'ACTIVE' ? (
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        ) : (
-                          <LinkIcon className="h-3.5 w-3.5" />
-                        )}
-                        {linkStatus === 'ACTIVE' ? 'Regenerate Link' : 'Generate Candidate Link'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Advanced Observer Directives Collapsible */}

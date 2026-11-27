@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Code,
   Sparkles,
@@ -21,8 +21,15 @@ import {
   Lightbulb,
   RotateCcw,
   Loader2,
+  Link as LinkIcon,
+  Copy,
+  Clock,
 } from 'lucide-react';
 import {
+  getTechnicalCodingSession,
+  getCandidateLinkStatus,
+  generateCandidateLink,
+  revokeCandidateLink,
   getTechnicalQuestions,
   generateTechnicalQuestions,
   approveTechnicalQuestion,
@@ -33,6 +40,7 @@ import {
   updateTechnicalQuestion,
   recommendNextTechnicalQuestion,
   controlTechnicalCodingRound,
+  type TechnicalCodingConfig,
   type InterviewerQuestion,
   type QuestionUpdatePayload,
   type QuestionRecommendation,
@@ -50,15 +58,29 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // Round Control State
-  const [roundStatus, setRoundStatus] = useState<string>('IN_PROGRESS');
+  // Round Control & JD Session Configuration State
+  const [roundStatus, setRoundStatus] = useState<string>('CREATED');
+  const [techConfig, setTechConfig] = useState<TechnicalCodingConfig | null>(null);
+  const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
   const [isControllingRound, setIsControllingRound] = useState<boolean>(false);
+
+  // Candidate Temporary Access Link State
+  const [candidateLink, setCandidateLink] = useState<string | null>(null);
+  const [linkStatus, setLinkStatus] = useState<string>('NOT_GENERATED');
+  const [linkExpiresAt, setLinkExpiresAt] = useState<string | null>(null);
+  const [isGeneratingLink, setIsGeneratingLink] = useState<boolean>(false);
+  const [isRevokingLink, setIsRevokingLink] = useState<boolean>(false);
+  const [linkCopied, setLinkCopied] = useState<boolean>(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   // Advisory Recommendation State
   const [recommendation, setRecommendation] = useState<QuestionRecommendation | null>(null);
 
-  // AI Generator Loading State
+  // AI Generator Loading State & Retry Idempotency Key + Topic Snapshot
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const isGeneratingRef = useRef<boolean>(false);
+  const generationIdempotencyKeyRef = useRef<string | null>(null);
+  const pendingGenerationSnapshotRef = useRef<string[] | null>(null);
 
   // Question Inspector / Editor Modal
   const [selectedQuestion, setSelectedQuestion] = useState<InterviewerQuestion | null>(null);
@@ -98,10 +120,92 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
     }
   }, [sessionId]);
 
+  const loadSessionAndLink = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      const [sessRes, linkRes] = await Promise.all([
+        getTechnicalCodingSession(sessionId).catch(() => null),
+        getCandidateLinkStatus(sessionId).catch(() => null),
+      ]);
+      if (sessRes?.session) {
+        setRoundStatus(sessRes.session.status || sessRes.status || 'CREATED');
+        setTechConfig(sessRes.session.configuration || null);
+      } else if (sessRes?.status && sessRes.status !== 'NOT_CONFIGURED') {
+        setRoundStatus(sessRes.status);
+      }
+      if (linkRes) {
+        setLinkStatus(linkRes.status || 'NOT_GENERATED');
+        setLinkExpiresAt(linkRes.expires_at || null);
+      }
+    } catch (err) {
+      console.warn('Failed to load technical coding session metadata:', err);
+    }
+  }, [sessionId]);
+
   useEffect(() => {
+    setSelectedTopics([]);
+    setCandidateLink(null);
+    pendingGenerationSnapshotRef.current = null;
+    generationIdempotencyKeyRef.current = null;
+    loadSessionAndLink();
     loadQuestions();
     loadRecommendation();
-  }, [loadQuestions, loadRecommendation]);
+  }, [sessionId, loadSessionAndLink, loadQuestions, loadRecommendation]);
+
+  // Candidate Temporary Link Handlers (75-minute default)
+  const handleGenerateCandidateLink = async () => {
+    setIsGeneratingLink(true);
+    setLinkError(null);
+    try {
+      const res = await generateCandidateLink(sessionId, 75);
+      const fullUrl = res.candidate_url.startsWith('http')
+        ? res.candidate_url
+        : `${window.location.origin}${res.candidate_url}`;
+      setCandidateLink(fullUrl);
+      setLinkStatus(res.status || 'ACTIVE');
+      setLinkExpiresAt(res.expires_at);
+      await loadSessionAndLink();
+    } catch (err: any) {
+      setLinkError(err?.response?.data?.detail || err?.message || 'Failed to generate candidate link');
+    } finally {
+      setIsGeneratingLink(false);
+    }
+  };
+
+  const handleRevokeCandidateLink = async () => {
+    setIsRevokingLink(true);
+    setLinkError(null);
+    try {
+      await revokeCandidateLink(sessionId);
+      setCandidateLink(null);
+      setLinkStatus('REVOKED');
+    } catch (err: any) {
+      setLinkError(err?.response?.data?.detail || err?.message || 'Failed to revoke candidate link');
+    } finally {
+      setIsRevokingLink(false);
+    }
+  };
+
+  const handleCopyCandidateLink = async () => {
+    if (!candidateLink) return;
+    try {
+      await navigator.clipboard.writeText(candidateLink);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    }
+  };
+
+  const handleToggleTopic = (topic: string) => {
+    if (isGenerating) return;
+    pendingGenerationSnapshotRef.current = null;
+    generationIdempotencyKeyRef.current = null;
+    setSelectedTopics((prev) =>
+      prev.includes(topic) ? prev.filter((t) => t !== topic) : [...prev, topic]
+    );
+  };
 
   // Round Control Handlers
   const handleRoundControl = async (action: 'PAUSE' | 'RESUME' | 'END') => {
@@ -126,21 +230,40 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
     }
   };
 
-  // 1-Click AI Question Generation Handler (uses uploaded JD & Resume from interview session)
+  // Selected-Topic AI Question Generation Handler (immutable topic snapshot + idempotency retry key)
   const handleGenerateQuestions = async () => {
-    if (isGenerating) return;
+    if (isGeneratingRef.current || isGenerating) return;
+    const activeSnapshot = pendingGenerationSnapshotRef.current ?? [...selectedTopics];
+    if (activeSnapshot.length === 0) return;
+
+    isGeneratingRef.current = true;
     setIsGenerating(true);
     setError(null);
 
+    if (!pendingGenerationSnapshotRef.current || !generationIdempotencyKeyRef.current) {
+      pendingGenerationSnapshotRef.current = activeSnapshot;
+      generationIdempotencyKeyRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `gen-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+
     try {
-      const newQuestions = await generateTechnicalQuestions(sessionId, {});
-      setQuestions(newQuestions);
+      const newQuestions = await generateTechnicalQuestions(
+        sessionId,
+        { topics: pendingGenerationSnapshotRef.current },
+        generationIdempotencyKeyRef.current
+      );
+      pendingGenerationSnapshotRef.current = null;
+      generationIdempotencyKeyRef.current = null;
+      await loadQuestions();
       flashSuccess(`Generated ${newQuestions.length} technical coding question(s) via AI.`);
       await loadRecommendation();
     } catch (err: any) {
       console.error('AI question generation failed:', err);
       setError(err?.response?.data?.detail || err?.message || 'AI Question Generation failed');
     } finally {
+      isGeneratingRef.current = false;
       setIsGenerating(false);
     }
   };
@@ -351,9 +474,9 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
 
           <button
             onClick={handleGenerateQuestions}
-            disabled={isGenerating}
+            disabled={isGenerating || selectedTopics.length === 0}
             data-testid="generate-questions-btn"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shadow-sm disabled:opacity-75 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isGenerating ? (
               <>
@@ -367,6 +490,166 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
               </>
             )}
           </button>
+        </div>
+      </div>
+
+      {/* Candidate Temporary Access Link & JD Topic Selection Bar */}
+      <div className="px-4 py-3 bg-slate-50/70 border-b border-border-gray space-y-3">
+        {/* Candidate Temporary Link */}
+        <div
+          data-testid="interviewer-candidate-link-panel"
+          className="bg-white border border-indigo-100 rounded-xl p-3 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <LinkIcon className="h-4 w-4 text-indigo-600 shrink-0" />
+              <span className="text-xs font-bold text-gray-900">Candidate Temporary Access Link</span>
+              <span
+                data-testid="interviewer-link-status-badge"
+                className={`px-2 py-0.5 text-[10px] font-bold rounded-full border ${
+                  linkStatus === 'ACTIVE'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                    : linkStatus === 'EXPIRED'
+                    ? 'bg-amber-100 text-amber-800 border-amber-200'
+                    : linkStatus === 'REVOKED'
+                    ? 'bg-red-100 text-red-800 border-red-200'
+                    : 'bg-gray-100 text-gray-600 border-gray-200'
+                }`}
+              >
+                {linkStatus}
+              </span>
+              {linkExpiresAt && (
+                <span className="text-[11px] text-slate-600 inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3 text-slate-400" />
+                  Expires: {new Date(linkExpiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {linkStatus === 'ACTIVE' && (
+                <button
+                  type="button"
+                  onClick={handleRevokeCandidateLink}
+                  disabled={isRevokingLink || isGeneratingLink}
+                  data-testid="interviewer-revoke-link-btn"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Revoke
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleGenerateCandidateLink}
+                disabled={isGeneratingLink || isRevokingLink}
+                data-testid="interviewer-generate-link-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 disabled:opacity-50"
+              >
+                {isGeneratingLink ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <LinkIcon className="h-3.5 w-3.5" />
+                )}
+                {linkStatus === 'ACTIVE' ? 'Regenerate Link' : 'Generate Link (75m)'}
+              </button>
+            </div>
+          </div>
+
+          {linkError && (
+            <p className="text-xs text-red-600">{linkError}</p>
+          )}
+
+          {candidateLink ? (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={candidateLink}
+                data-testid="interviewer-candidate-link-input"
+                className="w-full text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 select-all"
+              />
+              <button
+                type="button"
+                onClick={handleCopyCandidateLink}
+                data-testid="interviewer-copy-link-btn"
+                className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
+              >
+                {linkCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {linkCopied ? 'Copied!' : 'Copy Link'}
+              </button>
+            </div>
+          ) : linkStatus === 'ACTIVE' ? (
+            <p className="text-[11px] text-slate-600">
+              An active link exists, but its raw URL is hidden after navigation for security. Click <strong>Regenerate Link</strong> to create a new copyable URL (this invalidates the previous link).
+            </p>
+          ) : (
+            <p className="text-[11px] text-slate-500">
+              Generate a temporary 75-minute link for the candidate to join the coding workspace.
+            </p>
+          )}
+        </div>
+
+        {/* JD-Derived Topic Selection */}
+        <div
+          data-testid="jd-topic-selection-panel"
+          className="bg-white border border-indigo-100 rounded-xl p-3 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-gray-900">JD-Derived Topics</span>
+              {techConfig?.difficulty && (
+                <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Difficulty: {techConfig.difficulty.replace('_', ' ')}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-600">
+              Each selected topic generates <strong>2 questions</strong> ({selectedTopics.length * 2} selected)
+            </span>
+          </div>
+
+          {techConfig?.topics && techConfig.topics.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {techConfig.topics.map((topic) => {
+                const isQuery = (techConfig.query_languages || []).includes(topic);
+                const checked = selectedTopics.includes(topic);
+                return (
+                  <label
+                    key={topic}
+                    className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                      checked
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-semibold'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    } ${isGenerating ? 'opacity-60 cursor-not-allowed' : ''}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={isGenerating}
+                      onChange={() => handleToggleTopic(topic)}
+                      data-testid={`topic-checkbox-${topic}`}
+                      className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>{topic}</span>
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${
+                        isQuery
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {isQuery ? 'Query' : 'Coding'}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">
+              No JD-derived coding topics loaded yet.
+            </p>
+          )}
         </div>
       </div>
 

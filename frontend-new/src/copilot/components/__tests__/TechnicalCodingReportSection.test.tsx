@@ -366,4 +366,66 @@ describe('TechnicalCodingReportSection Component (Phase 2.3.14)', () => {
       screen.getByText('No candidate submissions were recorded during this session.')
     ).toBeInTheDocument();
   });
+
+  it('11. SQL/XQuery submission with zero tests, null execution_status, and null deterministic_score renders without claiming execution verification', () => {
+    const sqlReport: TechnicalCodingReportResponse = {
+      ...mockCompletedReport,
+      session_summary: {
+        ...mockCompletedReport.session_summary,
+        programming_language: 'sql',
+      },
+      submissions: [
+        {
+          submission_id: 'sub-sql-1',
+          question_id: 'q-sql-1',
+          question_number: 1,
+          submission_number: 1,
+          submitted_at: '2026-11-27T10:15:00Z',
+          programming_language: 'sql',
+          source_code: 'SELECT id, name FROM users ORDER BY created_at DESC;',
+          status: 'GRADED',
+          execution_status: null,
+          grading_status: null,
+          deterministic_score: null,
+          total_test_cases: 0,
+          passed_test_cases: 0,
+          failed_test_cases: 0,
+          visible_tests_passed: 0,
+          visible_tests_total: 0,
+          hidden_tests_passed: 0,
+          hidden_tests_total: 0,
+          evaluation_status: 'COMPLETED',
+          overall_qualitative_score: 8.5,
+        },
+      ],
+      selected_submission: {
+        submission_id: 'sub-sql-1',
+        question_id: 'q-sql-1',
+        question_number: 1,
+        submission_number: 1,
+        submitted_at: '2026-11-27T10:15:00Z',
+        programming_language: 'sql',
+        source_code: 'SELECT id, name FROM users ORDER BY created_at DESC;',
+        is_latest: true,
+        selection_reason: 'latest_submission',
+      },
+      deterministic_evaluation: {
+        deterministic_score: null,
+        total_test_cases: 0,
+        passed_test_cases: 0,
+        failed_test_cases: 0,
+        visible_tests_passed: 0,
+        visible_tests_total: 0,
+        hidden_tests_passed: 0,
+        hidden_tests_total: 0,
+        grading_status: null,
+      },
+    };
+
+    render(<TechnicalCodingReportSection technicalCoding={sqlReport} />);
+
+    expect(screen.getByTestId('execution-status-1')).toHaveTextContent('GRADED');
+    expect(screen.queryByText(/PASSED/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/execution-verified/i)).not.toBeInTheDocument();
+  });
 });

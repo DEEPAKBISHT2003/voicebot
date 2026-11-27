@@ -82,13 +82,59 @@ class TechnicalExecutionService:
                 detail="This technical coding round has ended or is inactive",
             )
 
-        if not auth_res.get("question"):
+        published_question = auth_res.get("question")
+        if not published_question:
             logger.warning(
                 f"[CodeExecution] Execution rejected: session {session_id[:8]}... has no active published question"
             )
             raise HTTPException(
                 status_code=400,
                 detail="No active coding question is published for this session",
+            )
+
+        # 2a. Enforce persisted submission lock (reject Run once question has an accepted submission)
+        if published_question.get("is_submitted"):
+            raise HTTPException(
+                status_code=409,
+                detail="This question has already been submitted and is locked.",
+            )
+        tech_sess_id_raw = auth_res.get("technical_session_id")
+        q_id_raw = published_question.get("id")
+        if tech_sess_id_raw and q_id_raw:
+            try:
+                from services.copilot.src.technical_coding.submission_service import TechnicalSubmissionService
+                accepted_sub = await TechnicalSubmissionService.get_accepted_submission_for_question(
+                    technical_session_id=uuid.UUID(str(tech_sess_id_raw)),
+                    question_id=uuid.UUID(str(q_id_raw)),
+                )
+                if accepted_sub:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="This question has already been submitted and is locked.",
+                    )
+            except HTTPException:
+                raise
+            except (ValueError, TypeError):
+                pass
+
+        # 2b. Enforce session & published question language assignment (fail-closed)
+        req_lang = (request.language or "").lower().strip()
+        session_allowed_langs = [str(l).lower().strip() for l in (auth_res.get("languages") or []) if str(l).strip()]
+        question_allowed_langs = [
+            str(l).lower().strip()
+            for l in (published_question.get("supported_languages") or [])
+            if str(l).strip()
+        ]
+        if not session_allowed_langs or req_lang not in session_allowed_langs:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Language '{req_lang}' is not enabled for this coding session.",
+            )
+        if not question_allowed_langs or req_lang not in question_allowed_langs:
+            allowed_str = ", ".join(question_allowed_langs) if question_allowed_langs else "none"
+            raise HTTPException(
+                status_code=400,
+                detail=f"Language '{req_lang}' is not allowed for the published question. Allowed: {allowed_str}",
             )
 
         # 3. Check candidate execution rate limit

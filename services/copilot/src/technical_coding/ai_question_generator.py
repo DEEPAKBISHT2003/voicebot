@@ -106,30 +106,39 @@ Do not include any prose, explanations, or markdown code blocks outside of the J
     def _build_user_prompt(
         self,
         job_description: Optional[str],
-        resume: Optional[str],
         difficulty: str,
         topics: Optional[List[str]],
         languages: Optional[List[str]],
         number_of_questions: int,
-        custom_instructions: Optional[str],
+        original_technologies: Optional[List[str]] = None,
+        query_languages: Optional[List[str]] = None,
+        existing_titles: Optional[List[str]] = None,
     ) -> str:
         prompt_parts = [
-            f"Generate {number_of_questions} coding question(s).",
+            f"Generate {number_of_questions} coding question(s) at '{difficulty}' difficulty.",
         ]
+        if difficulty == "moderately_difficult":
+            prompt_parts.append(
+                "Target moderately difficult algorithmic and data-structure problems suitable for senior engineers (6+ years experience), requiring solid edge-case handling and optimal time/space complexity."
+            )
         if topics:
             prompt_parts.append(f"Emphasize these algorithmic topics: {', '.join(topics)}.")
         else:
             prompt_parts.append(f"Choose from standard industry topics: {', '.join(STANDARD_CODING_TOPICS[:6])}.")
 
-        target_langs = languages or ["python", "javascript"]
-        prompt_parts.append(f"Target programming languages: {', '.join(target_langs)}.")
+        if languages:
+            prompt_parts.append(f"Target programming languages: {', '.join(languages)}.")
+        if query_languages:
+            prompt_parts.append(f"Target query languages: {', '.join(query_languages)}.")
+        if original_technologies:
+            prompt_parts.append(f"JD technologies and frameworks context: {', '.join(original_technologies)}.")
+        if existing_titles:
+            prompt_parts.append(
+                f"Do NOT repeat or closely duplicate these existing session question titles: {', '.join(existing_titles[:20])}."
+            )
 
         if job_description:
             prompt_parts.append(f"\n--- Job Description Context ---\n{job_description[:1500]}")
-        if resume:
-            prompt_parts.append(f"\n--- Candidate Resume Context ---\n{resume[:1500]}")
-        if custom_instructions:
-            prompt_parts.append(f"\n--- Special Interviewer Instructions ---\n{custom_instructions[:500]}")
 
         prompt_parts.append("\nReturn strictly valid JSON with the root key 'questions'. Each question must have ONLY 'title', 'description', 'input', and 'expected_output'.")
         return "\n".join(prompt_parts)
@@ -138,26 +147,29 @@ Do not include any prose, explanations, or markdown code blocks outside of the J
         self,
         session_id: str,
         job_description: Optional[str] = None,
-        resume: Optional[str] = None,
         difficulty: str = "medium",
         topics: Optional[List[str]] = None,
         languages: Optional[List[str]] = None,
         number_of_questions: int = 2,
-        custom_instructions: Optional[str] = None,
+        original_technologies: Optional[List[str]] = None,
+        query_languages: Optional[List[str]] = None,
+        existing_titles: Optional[List[str]] = None,
     ) -> List[AIGeneratedQuestion]:
         """
         Invokes DeepSeek LLM gateway with structured JSON schema to generate technical questions.
+        Uses only JD-derived context (never candidate resume or custom instructions).
         Validates output with Pydantic and QuestionValidator.
         """
         system_prompt = self._build_system_prompt()
         user_prompt = self._build_user_prompt(
             job_description=job_description,
-            resume=resume,
             difficulty=difficulty,
             topics=topics,
             languages=languages,
             number_of_questions=number_of_questions,
-            custom_instructions=custom_instructions,
+            original_technologies=original_technologies,
+            query_languages=query_languages,
+            existing_titles=existing_titles,
         )
 
         messages = [
