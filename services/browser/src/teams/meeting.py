@@ -13,6 +13,7 @@ try:
         AUTO_DISCONNECT_ALONE_GRACE_SECONDS,
         AUTO_DISCONNECT_CONSECUTIVE_EMPTY_OBSERVATIONS,
         AUTO_DISCONNECT_RECENT_SPEECH_WINDOW_SECONDS,
+        MAX_LOBBY_WAIT_SECONDS,
     )
 except ImportError:
     try:
@@ -22,6 +23,7 @@ except ImportError:
             AUTO_DISCONNECT_ALONE_GRACE_SECONDS,
             AUTO_DISCONNECT_CONSECUTIVE_EMPTY_OBSERVATIONS,
             AUTO_DISCONNECT_RECENT_SPEECH_WINDOW_SECONDS,
+            MAX_LOBBY_WAIT_SECONDS,
         )
     except ImportError:
         config = None
@@ -29,6 +31,7 @@ except ImportError:
         AUTO_DISCONNECT_ALONE_GRACE_SECONDS = 30.0
         AUTO_DISCONNECT_CONSECUTIVE_EMPTY_OBSERVATIONS = 3
         AUTO_DISCONNECT_RECENT_SPEECH_WINDOW_SECONDS = 15.0
+        MAX_LOBBY_WAIT_SECONDS = 300.0
 
 
 def is_bot_participant(name: str, bot_display_name: str) -> bool:
@@ -390,6 +393,12 @@ class TeamsMeeting:
         self.consecutive_empty_count: int = 0
         self.last_speech_time: float = 0.0
         self.is_disconnecting: bool = False
+
+        # Teams Lobby & Pre-join Waiting Timeout (Phase 1 Bounded Lobby)
+        raw_lobby_timeout = float(getattr(config, "MAX_LOBBY_WAIT_SECONDS", MAX_LOBBY_WAIT_SECONDS) if config else MAX_LOBBY_WAIT_SECONDS)
+        self.max_lobby_wait_seconds: float = raw_lobby_timeout if raw_lobby_timeout > 0 else 300.0
+        self.lobby_wait_start: Optional[float] = None
+        self.lobby_timed_out: bool = False
 
         # Attach console listener to catch live caption / speech activity
         try:
@@ -1415,6 +1424,32 @@ class TeamsMeeting:
                     current_state = "DISCONNECTED"
 
             logger.info(f"[MIA STATE] {current_state} consecutive={consecutive_in_meeting} (signals_lost={consecutive_signals_lost}, admitted={has_been_admitted}) | evidence={evidence}")
+
+            # -------------------------------------------------------------
+            # Bounded Teams Lobby / Pre-join Timeout Safeguard (Phase 1)
+            # -------------------------------------------------------------
+            if not has_been_admitted and current_state in ("LOBBY", "PREJOIN", "ADMITTING"):
+                now_m = time.monotonic()
+                if self.lobby_wait_start is None:
+                    self.lobby_wait_start = now_m
+                    logger.info(
+                        f"[TeamsLobby] [Lobby Timer Started] Session {self.session_id} in state '{current_state}'. "
+                        f"Max lobby wait: {self.max_lobby_wait_seconds}s."
+                    )
+                else:
+                    elapsed_lobby = now_m - self.lobby_wait_start
+                    if elapsed_lobby >= self.max_lobby_wait_seconds:
+                        self.lobby_timed_out = True
+                        logger.error(
+                            f"[TeamsLobby] [Lobby Timeout] Session {self.session_id} exceeded maximum lobby wait duration "
+                            f"({elapsed_lobby:.1f}s >= {self.max_lobby_wait_seconds}s) in state '{current_state}'. "
+                            f"Reason: host_did_not_admit. Initiating graceful teardown..."
+                        )
+                        await self.trigger_auto_disconnect(reason=f"lobby_timeout_{int(self.max_lobby_wait_seconds)}s")
+                        await asyncio.sleep(1.0)
+                        break
+            elif has_been_admitted:
+                self.lobby_wait_start = None
 
             # If still stuck on PREJOIN due to a modal, dismiss it and re-trigger Join
             if current_state == "PREJOIN":

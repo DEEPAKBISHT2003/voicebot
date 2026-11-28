@@ -8,6 +8,7 @@ WORKDIR /app
 
 # Install system dependencies for audio processing + Chromium
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    tini \
     build-essential \
     python3-dev \
     portaudio19-dev \
@@ -54,4 +55,5 @@ COPY . /app/services/browser
 
 EXPOSE 8002
 
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["sh", "-c", "uvicorn services.browser.src.main:app --host 0.0.0.0 --port ${BROWSER_PORT:-8002}"]

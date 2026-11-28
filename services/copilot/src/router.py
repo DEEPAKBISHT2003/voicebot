@@ -378,7 +378,7 @@ async def execute_service_off_teardown(
         sess["report_ready"] = False
         sess["report_status"] = "generating"
         sess["report_error"] = None
-        sess["status"] = "Disconnecting..."
+        sess["status"] = "Lobby wait timed out." if (reason and reason.startswith("lobby_timeout")) else "Disconnecting..."
     else:
         active_sessions[session_id] = {
             "service_off": True,
@@ -387,7 +387,7 @@ async def execute_service_off_teardown(
             "report_ready": False,
             "report_status": "generating",
             "report_error": None,
-            "status": "Disconnecting...",
+            "status": "Lobby wait timed out." if (reason and reason.startswith("lobby_timeout")) else "Disconnecting...",
             "transcript": [],
             "dashboard_websockets": set()
         }
@@ -405,7 +405,7 @@ async def execute_service_off_teardown(
 
     # 3. Request Browser Service to execute Service Off (gracefully clicking Leave)
     # Skip if teardown was initiated directly by the browser bot itself (eliminates circular deadlock)
-    is_bot_initiated = bool(reason and (reason.startswith("bot_alone") or reason.startswith("auto_disconnect")))
+    is_bot_initiated = bool(reason and (reason.startswith("bot_alone") or reason.startswith("auto_disconnect") or reason.startswith("lobby_timeout")))
     if not is_bot_initiated:
         browser_url = os.getenv("BROWSER_SERVICE_URL", os.getenv("BROWSER_URL", "http://browser-service:8002"))
         try:
@@ -1194,7 +1194,7 @@ async def join_meeting(
 
     browser_url = os.getenv("BROWSER_SERVICE_URL", os.getenv("BROWSER_URL", "http://browser-service:8002"))
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
                 f"{browser_url}/join-meeting",
                 json={
@@ -1207,75 +1207,24 @@ async def join_meeting(
             if resp.status_code == 200:
                 logger.info(f"[TeamsBot] Successfully delegated bot spawning to browser-service at {browser_url}")
                 return resp.json()
+            else:
+                logger.error(f"[TeamsBot] Browser service at {browser_url} returned error status {resp.status_code}: {resp.text}")
+                if session_id in active_sessions:
+                    active_sessions[session_id]["status"] = f"Failed to join meeting: browser-service error ({resp.status_code})"
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Browser service returned error {resp.status_code}: {resp.text}"
+                )
+    except HTTPException:
+        raise
     except Exception as err:
-        logger.warning(f"[TeamsBot] Could not contact browser-service at {browser_url} ({err}). Falling back to local subprocess...")
-
-    python_exe = os.path.abspath(sys.executable)
-    script_path = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "browser", "src", "pipeline", "teams_bot.py")
-    )
-    workspace_root = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "..")
-    )
-
-    logger.info(f"[TeamsBot] python_exe  : {python_exe}")
-    logger.info(f"[TeamsBot] script_path : {script_path}")
-    logger.info(f"[TeamsBot] cwd         : {workspace_root}")
-
-    if not os.path.exists(script_path):
-        logger.error(f"[TeamsBot] Script not found at: {script_path}")
-        raise HTTPException(status_code=500, detail=f"teams_bot.py not found at {script_path}")
-
-    try:
-        env = os.environ.copy()
-        env["BOT_ROLE"] = req.bot_role
-        env["BOT_DISPLAY_NAME"] = req.bot_name
-
-        process = subprocess.Popen(
-            [python_exe, script_path, req.meeting_url, session_id],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,  # Merge stderr into stdout for real-time interleaved logs
-            cwd=workspace_root,
-            bufsize=1,  # Line-buffered
-            env=env,
-        )
-        logger.info(f"[TeamsBot] Subprocess spawned with PID: {process.pid}")
-
+        logger.error(f"[TeamsBot] Could not contact browser-service at {browser_url} ({err}). Browser service is unavailable.")
         if session_id in active_sessions:
-            existing_proc = active_sessions[session_id].get("bot_process")
-            if existing_proc and existing_proc.poll() is None:
-                try:
-                    existing_proc.terminate()
-                except Exception:
-                    pass
-            active_sessions[session_id]["bot_process"] = process
-
-        def _stream_logs():
-            """Stream bot logs line by line in real-time as they are produced."""
-            try:
-                for line in iter(process.stdout.readline, b''):
-                    decoded = line.decode("utf-8", errors="replace").strip()
-                    if decoded:
-                        logger.info(f"[TeamsBot] {decoded}")
-                        if any(term in decoded for term in ("IN_MEETING", "Meeting admission confirmed", "Real in-meeting state", "Pre-join name input submitted", "Clicking Join now", "Live Captions successfully enabled")):
-                            if session_id in active_sessions:
-                                active_sessions[session_id]["bot_joined"] = True
-                process.stdout.close()
-                process.wait()
-                logger.info(f"[TeamsBot] Bot process exited with code: {process.returncode}")
-            except Exception as e:
-                logger.warning(f"[TeamsBot] Log streaming error: {e}")
-
-        t = threading.Thread(target=_stream_logs, daemon=True)
-        t.start()
-
-        return {"status": "bot_spawned", "pid": process.pid, "session_id": session_id}
-
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=500, detail=f"Executable not found: {e}")
-    except Exception as e:
-        logger.error(f"[TeamsBot] Failed to spawn: {type(e).__name__}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+            active_sessions[session_id]["status"] = "Failed to join meeting: browser-service unavailable"
+        raise HTTPException(
+            status_code=503,
+            detail=f"Browser service is unavailable at {browser_url} ({err}). Cannot join meeting."
+        )
 
 
 class NativeCaptionEventRequest(BaseModel):

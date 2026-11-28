@@ -344,17 +344,22 @@ async def websocket_endpoint(
                     sess["is_active"] = False
                     sess["status"] = "Terminated due to audio inactivity."
                     
+                    # Request Browser Service to terminate the bot process for this session
+                    browser_url = os.getenv("BROWSER_SERVICE_URL", os.getenv("BROWSER_URL", "http://browser-service:8002"))
+                    try:
+                        import httpx
+                        async with httpx.AsyncClient(timeout=3.0) as client:
+                            await client.post(f"{browser_url}/stop-meeting", json={"session_id": session_id})
+                    except Exception as be:
+                        logger.warning(f"[CopilotWS] Failed to notify browser-service on inactivity for {session_id}: {be}")
+
                     bot_process = sess.get("bot_process")
                     if bot_process and bot_process.poll() is None:
-                        logger.info(f"[TeamsBot] Terminating bot process PID {bot_process.pid} due to inactivity.")
                         try:
                             bot_process.terminate()
-                            try:
-                                bot_process.wait(timeout=3.0)
-                            except Exception:
-                                bot_process.kill()
-                        except Exception as pe:
-                            logger.warning(f"[TeamsBot] Error terminating bot process: {pe}")
+                        except Exception:
+                            pass
+                    sess["bot_process"] = None
                     
                     try:
                         await websocket.close()
