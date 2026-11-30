@@ -24,6 +24,34 @@ export interface InterviewSession {
   organizer_email?: string;
   candidate_name?: string;
   is_ongoing?: boolean;
+  access_role?: 'OWNER' | 'CO_INTERVIEWER' | 'ADMIN';
+  is_shared?: boolean;
+}
+
+export interface SessionParticipant {
+  id: string | null;
+  session_id: string;
+  user_id: string | null;
+  email: string | null;
+  name: string | null;
+  role: 'OWNER' | 'CO_INTERVIEWER' | string;
+  status: 'ACTIVE' | 'REVOKED' | string;
+  invited_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  revoked_at: string | null;
+  is_legacy_owner?: boolean;
+}
+
+export interface ParticipantsListResponse {
+  session_id: string;
+  participants: SessionParticipant[];
+}
+
+export interface UserDirectoryEntry {
+  id: string;
+  email: string;
+  name: string | null;
 }
 
 export interface StartSessionRequest {

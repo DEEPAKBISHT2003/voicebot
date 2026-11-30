@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { getCopilotWebSocketUrl } from '../../api/copilot';
+import { getCopilotWebSocketTicket, getCopilotWebSocketUrl } from '../../api/copilot';
 
 export type CopilotConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -600,6 +600,9 @@ export const useCopilotAudio = (sessionId: string | null) => {
   const socketRef = useRef<WebSocket | null>(null);
   const shouldReconnectRef = useRef<boolean>(false);
   const reconnectTimeoutRef = useRef<any>(null);
+  const isConnectingRef = useRef<boolean>(false);
+  const reconnectAttemptRef = useRef<number>(0);
+  const [accessDenied, setAccessDenied] = useState<boolean>(false);
 
   const updateState = (data: any) => {
     if (!data) return;
@@ -718,20 +721,39 @@ export const useCopilotAudio = (sessionId: string | null) => {
 
   const startConnection = async () => {
     if (!sessionId) return;
+    if (
+      isConnectingRef.current ||
+      (socketRef.current &&
+        (socketRef.current.readyState === WebSocket.OPEN ||
+          socketRef.current.readyState === WebSocket.CONNECTING))
+    ) {
+      return;
+    }
+
     shouldReconnectRef.current = true;
+    isConnectingRef.current = true;
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
     }
     setStatus('connecting');
     setError(null);
+    setAccessDenied(false);
 
     try {
-      const wsUrl = getCopilotWebSocketUrl(sessionId);
+      // Obtain a fresh short-lived, single-use ticket before every WS connection
+      const ticketRes = await getCopilotWebSocketTicket(sessionId);
+      if (!shouldReconnectRef.current) {
+        isConnectingRef.current = false;
+        return;
+      }
+      const wsUrl = getCopilotWebSocketUrl(sessionId, ticketRes.ticket);
       const ws = new WebSocket(wsUrl);
       socketRef.current = ws;
 
       ws.onopen = () => {
+        isConnectingRef.current = false;
+        reconnectAttemptRef.current = 0;
         console.log('[CopilotWS] Connected to copilot session stream');
         setStatus('connected');
         setError(null);
@@ -797,29 +819,67 @@ export const useCopilotAudio = (sessionId: string | null) => {
         setStatus('error');
       };
 
-      ws.onclose = () => {
-        console.log('[CopilotWS] Connection closed');
+      ws.onclose = (event) => {
+        isConnectingRef.current = false;
+        socketRef.current = null;
+        console.log('[CopilotWS] Connection closed', event?.code);
+
+        // 1008 = Policy Violation (access revoked, expired/invalid/replayed ticket) -> do NOT retry
+        if (event?.code === 1008) {
+          shouldReconnectRef.current = false;
+          setAccessDenied(true);
+          setError('Your access to this interview session was revoked or unauthorized.');
+          setStatus('error');
+          return;
+        }
+
         if (shouldReconnectRef.current) {
           setStatus('connecting');
+          const attempt = reconnectAttemptRef.current;
+          const delayMs = Math.min(30000, 2000 * Math.pow(2, attempt));
+          reconnectAttemptRef.current = Math.min(attempt + 1, 5);
           reconnectTimeoutRef.current = setTimeout(() => {
             if (shouldReconnectRef.current) {
-              console.log('[CopilotWS] Attempting WebSocket reconnect...');
+              console.log('[CopilotWS] Attempting WebSocket reconnect with fresh ticket...');
               startConnection();
             }
-          }, 2000);
+          }, delayMs);
         } else {
           setStatus((prev) => (prev === 'error' ? 'error' : 'disconnected'));
         }
       };
     } catch (err: any) {
+      isConnectingRef.current = false;
+      const httpStatus = err?.response?.status;
+      if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
+        shouldReconnectRef.current = false;
+        setAccessDenied(true);
+        setError(
+          httpStatus === 404
+            ? 'Interview session not found.'
+            : 'You do not have permission to access this interview session.'
+        );
+        setStatus('error');
+        return;
+      }
       console.error('[CopilotWS] Setup error:', err);
       setError(err.message || 'Setup error');
       setStatus('error');
+      if (shouldReconnectRef.current) {
+        const attempt = reconnectAttemptRef.current;
+        const delayMs = Math.min(30000, 2000 * Math.pow(2, attempt));
+        reconnectAttemptRef.current = Math.min(attempt + 1, 5);
+        reconnectTimeoutRef.current = setTimeout(() => {
+          if (shouldReconnectRef.current) startConnection();
+        }, delayMs);
+      }
     }
   };
 
   const stopConnection = () => {
     shouldReconnectRef.current = false;
+    isConnectingRef.current = false;
+    reconnectAttemptRef.current = 0;
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
@@ -903,6 +963,7 @@ export const useCopilotAudio = (sessionId: string | null) => {
   return {
     status,
     error,
+    accessDenied,
     transcript,
     intelligence,
     assistance,

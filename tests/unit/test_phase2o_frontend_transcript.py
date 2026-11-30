@@ -42,6 +42,8 @@ from services.copilot.src.api.deps import (
     get_copilot_sessions,
     get_copilot_repo
 )
+from services.auth.src.deps import get_current_user
+from services.copilot.src.auth import ws_ticket_manager
 
 
 @pytest.fixture
@@ -79,6 +81,8 @@ def test_app(mock_repo):
     app.dependency_overrides[get_copilot_repo_ws] = lambda: mock_repo
     app.dependency_overrides[get_copilot_sessions] = lambda: active_sessions
     app.dependency_overrides[get_copilot_repo] = lambda: mock_repo
+    admin_user = MagicMock(id="00000000-0000-0000-0000-000000000001", email="admin@test.com", role="ADMIN")
+    app.dependency_overrides[get_current_user] = lambda: admin_user
     return app, active_sessions, mock_repo
 
 
@@ -91,7 +95,8 @@ def test_native_transcript_event_reaches_frontend_with_exact_name(test_app):
     session_id = "test-session-live-001"
 
     # 1. Connect dashboard client
-    with client.websocket_connect(f"/api/ws/copilot/{session_id}") as dash_ws:
+    t1, _ = ws_ticket_manager.issue_ticket("00000000-0000-0000-0000-000000000001", session_id, "ADMIN")
+    with client.websocket_connect(f"/api/ws/copilot/{session_id}?ticket={t1}") as dash_ws:
         init_frame = dash_ws.receive_json()
         assert init_frame["type"] == "copilot_update"
         assert init_frame["session_id"] == session_id
@@ -308,12 +313,14 @@ def test_websocket_reconnect_does_not_duplicate(test_app):
     session_id = "test-reconnect-001"
 
     # Connection 1: receives initial frame
-    with client.websocket_connect(f"/api/ws/copilot/{session_id}") as ws1:
+    t1, _ = ws_ticket_manager.issue_ticket("00000000-0000-0000-0000-000000000001", session_id, "ADMIN")
+    with client.websocket_connect(f"/api/ws/copilot/{session_id}?ticket={t1}") as ws1:
         frame1 = ws1.receive_json()
         assert frame1["type"] == "copilot_update"
 
     # Connection 2 (simulating reconnect): receives frame with same session state
-    with client.websocket_connect(f"/api/ws/copilot/{session_id}") as ws2:
+    t2, _ = ws_ticket_manager.issue_ticket("00000000-0000-0000-0000-000000000001", session_id, "ADMIN")
+    with client.websocket_connect(f"/api/ws/copilot/{session_id}?ticket={t2}") as ws2:
         frame2 = ws2.receive_json()
         assert frame2["type"] == "copilot_update"
         assert frame2["transcript"] == frame1["transcript"]
@@ -345,7 +352,8 @@ def test_completed_session_displays_transcript_and_no_resurrection(test_app):
     assert len(data["transcript"]) == 1
 
     # WebSocket connection to completed session sends final frame and immediately closes
-    with client.websocket_connect(f"/api/ws/copilot/{session_id}") as ws:
+    t_comp, _ = ws_ticket_manager.issue_ticket("00000000-0000-0000-0000-000000000001", session_id, "ADMIN")
+    with client.websocket_connect(f"/api/ws/copilot/{session_id}?ticket={t_comp}") as ws:
         frame = ws.receive_json()
         assert frame["type"] == "copilot_update"
         assert frame["is_active"] is False

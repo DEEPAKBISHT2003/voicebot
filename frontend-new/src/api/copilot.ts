@@ -1,5 +1,11 @@
 import copilotApi from './copilot-axios';
-import type { TranscriptEntry } from '../types';
+import api from './axios';
+import type {
+  TranscriptEntry,
+  ParticipantsListResponse,
+  SessionParticipant,
+  UserDirectoryEntry,
+} from '../types';
 import type { CopilotFinalReport } from '../types/copilot-report';
 
 export interface StartCopilotRequest {
@@ -35,6 +41,7 @@ export interface InterviewReadiness {
 
 export interface CopilotStatusResponse {
   session_id?: string;
+  access_role?: 'OWNER' | 'CO_INTERVIEWER' | 'ADMIN';
   is_active?: boolean;
   service_off?: boolean;
   status: string;
@@ -149,14 +156,59 @@ export const joinCopilotMeeting = async (
   return res.data;
 };
 
-export const getCopilotWebSocketUrl = (sessionId: string): string => {
+export interface WebSocketTicketResponse {
+  ticket: string;
+  expires_in: number;
+  session_id: string;
+  role: string;
+}
+
+export const getCopilotWebSocketTicket = async (sessionId: string): Promise<WebSocketTicketResponse> => {
+  const res = await copilotApi.post<WebSocketTicketResponse>(`/copilot/${sessionId}/ws-ticket`);
+  return res.data;
+};
+
+export const listSessionParticipants = async (sessionId: string): Promise<ParticipantsListResponse> => {
+  const res = await copilotApi.get<ParticipantsListResponse>(`/copilot/${sessionId}/participants`);
+  return res.data;
+};
+
+export const inviteSessionParticipant = async (
+  sessionId: string,
+  userId: string
+): Promise<SessionParticipant> => {
+  const res = await copilotApi.post<SessionParticipant>(`/copilot/${sessionId}/participants`, {
+    user_id: userId,
+  });
+  return res.data;
+};
+
+export const revokeSessionParticipant = async (
+  sessionId: string,
+  participantId: string
+): Promise<SessionParticipant & { already_revoked?: boolean }> => {
+  const res = await copilotApi.delete<SessionParticipant & { already_revoked?: boolean }>(
+    `/copilot/${sessionId}/participants/${participantId}`
+  );
+  return res.data;
+};
+
+export const listUserDirectory = async (sessionId?: string): Promise<UserDirectoryEntry[]> => {
+  const res = await api.get<UserDirectoryEntry[]>('/users/directory', {
+    params: sessionId ? { session_id: sessionId } : undefined,
+  });
+  return res.data;
+};
+
+export const getCopilotWebSocketUrl = (sessionId: string, ticket?: string): string => {
+  const query = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
   // Always use unified port 8000 for copilot WebSocket
   const base = import.meta.env.VITE_COPILOT_URL || '';
   if (base) {
     try {
       const parsedUrl = new URL(base);
       const wsProtocol = parsedUrl.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${wsProtocol}//${parsedUrl.host}/api/ws/copilot/${sessionId}`;
+      return `${wsProtocol}//${parsedUrl.host}/api/ws/copilot/${sessionId}${query}`;
     } catch (e) {
       console.warn('[CopilotWS] Failed to parse VITE_COPILOT_URL, using default backend port 8000', e);
     }
@@ -164,7 +216,7 @@ export const getCopilotWebSocketUrl = (sessionId: string): string => {
 
   const host = window.location.host;
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${host}/api/ws/copilot/${sessionId}`;
+  return `${protocol}//${host}/api/ws/copilot/${sessionId}${query}`;
 };
 
 export const getSimulationWebSocketUrl = (sessionId: string): string => {

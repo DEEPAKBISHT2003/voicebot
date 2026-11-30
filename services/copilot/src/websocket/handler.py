@@ -10,6 +10,7 @@ import datetime
 import inspect
 
 from services.copilot.src.api.deps import get_copilot_sessions_ws, get_copilot_repo_ws
+from services.copilot.src.auth import WebSocketTicketError, ws_ticket_manager
 from services.copilot.src.services.repository import CopilotRepository
 from services.copilot.src.engine.session import CopilotSessionEngine
 from services.copilot.src.pipeline.builder import CopilotPipelineBuilder
@@ -67,10 +68,21 @@ async def websocket_endpoint(
     active_sessions: Dict[str, Any] = Depends(get_copilot_sessions_ws),
     repo: CopilotRepository = Depends(get_copilot_repo_ws)
 ):
-    await websocket.accept()
     mode = websocket.query_params.get("mode", "")
     is_audio_producer = (mode == "audio_stream")
     is_native_captions = (mode == "native_captions")
+    ticket_claims: Optional[Dict[str, Any]] = None
+
+    if not is_audio_producer and not is_native_captions:
+        raw_ticket = websocket.query_params.get("ticket")
+        try:
+            ticket_claims = ws_ticket_manager.consume_ticket(raw_ticket, session_id=session_id)
+        except WebSocketTicketError as te:
+            logger.warning(f"[CopilotWS] Rejected unauthenticated/invalid dashboard WebSocket for session={session_id}: {te}")
+            await websocket.close(code=1008, reason="Unauthorized")
+            return
+
+    await websocket.accept()
     logger.info(f"[CopilotWS] WebSocket client connected (session={session_id}, is_audio_producer={is_audio_producer}, is_native_captions={is_native_captions})")
     
     # Initialize active session state if not already started
@@ -218,96 +230,116 @@ async def websocket_endpoint(
 
     sess["is_active"] = True
     sess.setdefault("dashboard_websockets", set())
+    sess.setdefault("dashboard_principals", {})
+    broadcast_lock = sess.setdefault("broadcast_lock", asyncio.Lock())
     speaker_map = sess.setdefault("speaker_map", {})
+
+    ws_concurrency = max(1, int(os.getenv("WS_BROADCAST_CONCURRENCY", "16")))
+    ws_send_timeout = max(0.05, float(os.getenv("WS_SEND_TIMEOUT_SECONDS", "2.0")))
+
+    async def _fanout_to_dashboards(payload_dict: Dict[str, Any], event_label: str) -> None:
+        dashboards = list(sess.get("dashboard_websockets", set()))
+        if not dashboards:
+            return
+        payload_text = json.dumps(payload_dict, default=str)
+        sem = asyncio.Semaphore(ws_concurrency)
+
+        async def _send_one(dash_ws: Any):
+            async with sem:
+                try:
+                    if hasattr(dash_ws, "send_text"):
+                        await asyncio.wait_for(dash_ws.send_text(payload_text), timeout=ws_send_timeout)
+                    else:
+                        await asyncio.wait_for(dash_ws.send_json(payload_dict), timeout=ws_send_timeout)
+                    return None
+                except Exception as ws_err:
+                    return dash_ws, ws_err
+
+        results = await asyncio.gather(*(_send_one(w) for w in dashboards))
+        dead_sockets = set()
+        principals = sess.get("dashboard_principals")
+        for res in results:
+            if res is not None:
+                dead_ws, ws_err = res
+                dead_sockets.add(dead_ws)
+                logger.warning(
+                    f"[CopilotWS] Fan-out {event_label} failed/timed out "
+                    f"(session={session_id}, error={type(ws_err).__name__}); pruning socket."
+                )
+        if dead_sockets:
+            sess["dashboard_websockets"].difference_update(dead_sockets)
+            if isinstance(principals, dict):
+                for dw in dead_sockets:
+                    principals.pop(dw, None)
 
     # Helper function to broadcast updated session state to all connected dashboard clients
     async def broadcast_update(last_message: Optional[dict] = None, is_final: Optional[bool] = None):
         eng = sess.get("engine")
         if not eng:
             return
-        readiness = compute_readiness(sess)
-        payload = {
-            "type": "copilot_update",
-            "session_id": session_id,
-            "last_message": last_message,
-            "transcript": eng.get_transcript(),
-            "intelligence": eng.get_intelligence(),
-            "assistance": eng.get_assistance(),
-            "readiness": readiness,
-            "interview_ready": readiness["interview_ready"],
-            "readiness_confirmed": readiness["readiness_confirmed"],
-            "readiness_state": readiness["state"],
-            "bot_joined": readiness["bot_joined"],
-            "caption_socket_connected": readiness["caption_socket_connected"],
-            "transcript_processor_initialized": readiness["transcript_processor_initialized"],
-            "first_caption_received": readiness["first_caption_received"],
-            "has_proven_transcript": readiness.get("has_proven_transcript", False),
-            "caption_count": readiness["caption_count"],
-            "unique_speakers": readiness["unique_speakers"],
-            "unique_speakers_detected": readiness["unique_speakers_detected"],
-            "first_caption_timestamp": readiness["first_caption_timestamp"],
-        }
-        
-        dead_sockets = set()
-        dashboards = set(sess.get("dashboard_websockets", set()))
-        for dash_ws in dashboards:
-            try:
-                await dash_ws.send_json(payload)
-            except Exception as ws_err:
-                logger.debug(f"[CopilotWS] Failed to broadcast update to dashboard client: {ws_err}")
-                dead_sockets.add(dash_ws)
-        
-        # Also broadcast dedicated single-turn transcript event frame if last_message is provided
-        if last_message and dashboards:
-            turn_id_val = last_message.get("turn_id")
-            id_val = last_message.get("id") or (f"{session_id}-turn-{turn_id_val}" if turn_id_val else None)
-            speaker_val = last_message.get("speaker", "")
-            final_flag = is_final if is_final is not None else last_message.get("is_final", True)
-            transcript_frame = {
-                "type": "transcript",
+        async with broadcast_lock:
+            if not sess.get("dashboard_websockets"):
+                return
+            readiness = compute_readiness(sess)
+            payload = {
+                "type": "copilot_update",
                 "session_id": session_id,
-                "id": id_val,
-                "turn_id": turn_id_val,
-                "speaker": speaker_val,
-                "speaker_name": speaker_val,
-                "speaker_role": last_message.get("speaker_role", "unknown"),
-                "text": last_message.get("text", ""),
-                "timestamp": last_message.get("timestamp"),
-                "source": last_message.get("source", "teams_native"),
-                "is_final": final_flag
+                "last_message": last_message,
+                "transcript": eng.get_transcript(),
+                "intelligence": eng.get_intelligence(),
+                "assistance": eng.get_assistance(),
+                "readiness": readiness,
+                "interview_ready": readiness["interview_ready"],
+                "readiness_confirmed": readiness["readiness_confirmed"],
+                "readiness_state": readiness["state"],
+                "bot_joined": readiness["bot_joined"],
+                "caption_socket_connected": readiness["caption_socket_connected"],
+                "transcript_processor_initialized": readiness["transcript_processor_initialized"],
+                "first_caption_received": readiness["first_caption_received"],
+                "has_proven_transcript": readiness.get("has_proven_transcript", False),
+                "caption_count": readiness["caption_count"],
+                "unique_speakers": readiness["unique_speakers"],
+                "unique_speakers_detected": readiness["unique_speakers_detected"],
+                "first_caption_timestamp": readiness["first_caption_timestamp"],
             }
-            for dash_ws in dashboards.difference(dead_sockets):
-                try:
-                    await dash_ws.send_json(transcript_frame)
-                except Exception:
-                    pass
+            await _fanout_to_dashboards(payload, "copilot_update")
 
-        if dead_sockets:
-            sess["dashboard_websockets"].difference_update(dead_sockets)
+            # Also broadcast dedicated single-turn transcript event frame if last_message is provided
+            if last_message and sess.get("dashboard_websockets"):
+                turn_id_val = last_message.get("turn_id")
+                id_val = last_message.get("id") or (f"{session_id}-turn-{turn_id_val}" if turn_id_val else None)
+                speaker_val = last_message.get("speaker", "")
+                final_flag = is_final if is_final is not None else last_message.get("is_final", True)
+                transcript_frame = {
+                    "type": "transcript",
+                    "session_id": session_id,
+                    "id": id_val,
+                    "turn_id": turn_id_val,
+                    "speaker": speaker_val,
+                    "speaker_name": speaker_val,
+                    "speaker_role": last_message.get("speaker_role", "unknown"),
+                    "text": last_message.get("text", ""),
+                    "timestamp": last_message.get("timestamp"),
+                    "source": last_message.get("source", "teams_native"),
+                    "is_final": final_flag,
+                }
+                await _fanout_to_dashboards(transcript_frame, "transcript")
 
     # Phase 2Y Patch: Helper function to broadcast qa_evaluated accuracy events to all connected dashboard clients
     async def broadcast_qa_evaluated(qa_id: str, accuracy_score: int, question: str = "", answer: str = ""):
-        dashboards = set(sess.get("dashboard_websockets", set()))
-        if not dashboards:
-            logger.debug(f"[CopilotWS] No active dashboards to broadcast qa_evaluated for session {session_id}")
-            return
-        event_payload = {
-            "type": "qa_evaluated",
-            "session_id": session_id,
-            "qa_id": qa_id,
-            "accuracy_score": accuracy_score,
-            "question": question,
-            "answer": answer
-        }
-        dead_sockets = set()
-        for dash_ws in dashboards:
-            try:
-                await dash_ws.send_json(event_payload)
-            except Exception as ws_err:
-                logger.debug(f"[CopilotWS] Failed to broadcast qa_evaluated to dashboard client: {ws_err}")
-                dead_sockets.add(dash_ws)
-        if dead_sockets:
-            sess["dashboard_websockets"].difference_update(dead_sockets)
+        async with broadcast_lock:
+            if not sess.get("dashboard_websockets"):
+                logger.debug(f"[CopilotWS] No active dashboards to broadcast qa_evaluated for session {session_id}")
+                return
+            event_payload = {
+                "type": "qa_evaluated",
+                "session_id": session_id,
+                "qa_id": qa_id,
+                "accuracy_score": accuracy_score,
+                "question": question,
+                "answer": answer,
+            }
+            await _fanout_to_dashboards(event_payload, "qa_evaluated")
 
     if sess.get("engine"):
         sess["engine"].on_update_callback = broadcast_update
@@ -818,6 +850,12 @@ async def websocket_endpoint(
     # Dashboard Subscriber Branch (Browser UI Window)
     else:
         sess["dashboard_websockets"].add(websocket)
+        if ticket_claims:
+            principals = sess.setdefault("dashboard_principals", {})
+            principals[websocket] = {
+                "user_id": ticket_claims.get("user_id"),
+                "role": ticket_claims.get("effective_role"),
+            }
         logger.info(f"[CopilotWS] Registered dashboard subscriber. Total active dashboards: {len(sess['dashboard_websockets'])}")
         
         # Send initial state frame to newly connected dashboard
@@ -883,3 +921,4 @@ async def websocket_endpoint(
         finally:
             if session_id in active_sessions:
                 active_sessions[session_id].get("dashboard_websockets", set()).discard(websocket)
+                active_sessions[session_id].get("dashboard_principals", {}).pop(websocket, None)

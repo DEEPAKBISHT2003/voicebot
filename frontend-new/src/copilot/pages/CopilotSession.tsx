@@ -18,10 +18,12 @@ import {
   VolumeX,
   Pin,
   Download,
-  Loader2
+  Loader2,
+  Users
 } from 'lucide-react';
 import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } from '../hooks/useCopilotAudio';
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
+import { ParticipantsPanel } from '../components/ParticipantsPanel';
 import { serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
 import { useAuth } from '../../context/AuthContext';
@@ -60,6 +62,7 @@ export const CopilotSession: React.FC = () => {
   const {
     status,
     error,
+    accessDenied,
     transcript,
     intelligence,
     questions,
@@ -75,6 +78,12 @@ export const CopilotSession: React.FC = () => {
     setReportError,
     readiness,
   } = useCopilotAudio(id || null);
+
+  const [accessRole, setAccessRole] = useState<'OWNER' | 'CO_INTERVIEWER' | 'ADMIN'>('OWNER');
+  const [isParticipantsOpen, setIsParticipantsOpen] = useState<boolean>(false);
+  const [isAccessForbidden, setIsAccessForbidden] = useState<boolean>(false);
+  const canManageLifecycle = accessRole === 'OWNER' || accessRole === 'ADMIN';
+  const canManageParticipants = accessRole === 'OWNER' || accessRole === 'ADMIN';
 
   const [uiMode, setUiMode] = useState<'live' | 'report'>('live');
   const [finalReport, setFinalReport] = useState<CopilotFinalReport | null>(null);
@@ -112,6 +121,9 @@ export const CopilotSession: React.FC = () => {
         const res = await getCopilotStatus(id);
         if (!isMounted || !res) return;
 
+        if (res.access_role) {
+          setAccessRole(res.access_role);
+        }
         updateState(res);
         if (res.final_report && res.final_report.is_finalized === true) {
           setFinalReport(res.final_report);
@@ -166,13 +178,28 @@ export const CopilotSession: React.FC = () => {
           setIsCompletedSession(true);
           stopConnection();
         } else {
-          try {
-            localStorage.setItem(storageKey, id);
-          } catch {}
+          if (!res.access_role || res.access_role === 'OWNER') {
+            try {
+              localStorage.setItem(storageKey, id);
+            } catch {}
+          }
           setIsCompletedSession(false);
           startConnection();
         }
-      } catch (err) {
+      } catch (err: any) {
+        const httpStatus = err?.response?.status;
+        if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
+          if (isMounted) {
+            setIsAccessForbidden(true);
+            setFinalizationError(
+              httpStatus === 404
+                ? 'Interview session not found.'
+                : 'You do not have permission to access this interview session.'
+            );
+            stopConnection();
+          }
+          return;
+        }
         console.error('Failed to initialize session status:', err);
         if (isMounted) startConnection();
       }
@@ -300,8 +327,8 @@ export const CopilotSession: React.FC = () => {
   // Polling effect to track session progress and report compilation
   useEffect(() => {
     if (!id) return;
-    // When report is ready and loaded, polling can stop
-    if (reportReady && finalReport?.is_finalized) return;
+    // When report is ready and loaded or access is denied, polling can stop
+    if ((reportReady && finalReport?.is_finalized) || accessDenied || isAccessForbidden) return;
 
     const checkStatus = async () => {
       try {
@@ -470,9 +497,22 @@ export const CopilotSession: React.FC = () => {
             </h2>
             <p className="text-xs text-muted-gray select-all">Session ID: {id}</p>
           </div>
+          {accessRole === 'CO_INTERVIEWER' && (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+              Co-Interviewer
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-3 self-end sm:self-auto">
+          <button
+            onClick={() => setIsParticipantsOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-secondary text-primary text-xs font-bold rounded-lg border border-border-gray shadow-xs transition-all cursor-pointer"
+            title="View or manage interview participants"
+          >
+            <Users className="h-3.5 w-3.5" />
+            Participants
+          </button>
           {uiMode === 'report' ? (
             <button
               // onClick={() => setUiMode('live')}
@@ -570,8 +610,8 @@ export const CopilotSession: React.FC = () => {
                 </div>
               )}
 
-              {/* Dedicated SERVICE OFF / Disconnect Button */}
-              {((!isServiceOff && !isCompletedSession) || isServiceOffLoading) && (
+              {/* Dedicated SERVICE OFF / Disconnect Button (OWNER & ADMIN only) */}
+              {canManageLifecycle && (((!isServiceOff && !isCompletedSession) || isServiceOffLoading)) && (
                 <button
                   onClick={handleServiceOff}
                   disabled={isServiceOffLoading}
@@ -591,7 +631,7 @@ export const CopilotSession: React.FC = () => {
         <div className="p-3 bg-red-50 border border-red-200 text-red-600 rounded-lg text-xs font-semibold flex items-center justify-between">
           <span>Error: {finalizationError || reportError || error}</span>
           <div className="flex items-center gap-2">
-            {(finalizationError || reportError || reportStatus === 'failed') && (
+            {(finalizationError || reportError || reportStatus === 'failed') && !accessDenied && !isAccessForbidden && (
               <button
                 onClick={handleRetryFinalize}
                 disabled={isCompiling}
@@ -1644,6 +1684,14 @@ export const CopilotSession: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {id && (
+        <ParticipantsPanel
+          sessionId={id}
+          isOpen={isParticipantsOpen}
+          canManage={canManageParticipants}
+          onClose={() => setIsParticipantsOpen(false)}
+        />
       )}
     </div>
   );

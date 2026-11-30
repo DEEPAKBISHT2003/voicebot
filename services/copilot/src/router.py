@@ -12,6 +12,17 @@ from services.copilot.src.services.repository import CopilotRepository
 from services.copilot.src.engine.session import CopilotSessionEngine
 from services.copilot.src.core.config import Settings
 from services.auth.src.deps import get_current_user
+from services.copilot.src.auth import (
+    SessionPermission,
+    authorize_session_access,
+    resolve_session_record,
+    ws_ticket_manager,
+)
+from services.copilot.src.services.participants import (
+    invite_co_interviewer,
+    list_session_participants,
+    revoke_participant,
+)
 from services.copilot.src.services.readiness import compute_readiness
 from services.copilot.src.websocket.handler import stop_native_monitor
 from services.interview.src.api.interviews import is_session_ongoing
@@ -123,19 +134,11 @@ async def stop_copilot(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
-    is_admin = (getattr(current_user, "role", "") == "ADMIN")
-    user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
-    user_email = getattr(current_user, "email", None)
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    if sess_rec is not None:
+        await authorize_session_access(current_user, sess_rec, SessionPermission.STOP_INTERVIEW, session_id=session_id)
 
     if session_id in active_sessions:
-        sess = active_sessions[session_id]
-        sess_uid = str(sess.get("user_id") or "") if sess.get("user_id") else None
-        sess_email = sess.get("organizer_email")
-        if not is_admin:
-            matches_user = bool(user_id_str and sess_uid == user_id_str)
-            matches_email = bool(user_email and sess_email and sess_email.strip().lower() == user_email.strip().lower())
-            if (sess_uid or sess_email) and not (matches_user or matches_email):
-                raise HTTPException(status_code=403, detail="You do not have permission to stop this session.")
 
         # Mark inactive
         active_sessions[session_id]["is_active"] = False
@@ -574,19 +577,9 @@ async def service_off_copilot(
     Dedicated SERVICE OFF endpoint (User / Frontend initiated):
     Invokes the EXACT same teardown path as automatic disconnect.
     """
-    is_admin = (getattr(current_user, "role", "") == "ADMIN")
-    user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
-    user_email = getattr(current_user, "email", None)
-
-    if session_id in active_sessions:
-        sess = active_sessions[session_id]
-        sess_uid = str(sess.get("user_id") or "") if sess.get("user_id") else None
-        sess_email = sess.get("organizer_email")
-        if not is_admin:
-            matches_user = bool(user_id_str and sess_uid == user_id_str)
-            matches_email = bool(user_email and sess_email and sess_email.strip().lower() == user_email.strip().lower())
-            if (sess_uid or sess_email) and not (matches_user or matches_email):
-                raise HTTPException(status_code=403, detail="You do not have permission to disconnect this session.")
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    if sess_rec is not None:
+        await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
 
     logger.info(f"[CopilotServiceOff] Received SERVICE OFF request for session: {session_id}")
     return await execute_service_off_teardown(
@@ -757,6 +750,120 @@ async def get_active_copilot_session(
         logger.error(f"Error querying active copilot session: {e}")
         raise HTTPException(status_code=500, detail="Failed to retrieve active session status.")
 
+@router.post("/{session_id}/ws-ticket")
+async def issue_copilot_ws_ticket(
+    session_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    Issues a short-lived, single-use WebSocket authentication ticket bound to
+    the authenticated user and target session_id.
+    """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.VIEW_INTERVIEW,
+        session_id=session_id,
+    )
+    ticket, ttl = ws_ticket_manager.issue_ticket(
+        user_id=str(current_user.id),
+        session_id=session_id,
+        effective_role=access.effective_role,
+    )
+    return {
+        "ticket": ticket,
+        "expires_in": ttl,
+        "session_id": session_id,
+        "role": access.effective_role,
+    }
+
+
+class InviteParticipantRequest(BaseModel):
+    user_id: str
+
+
+@router.post("/{session_id}/participants")
+async def invite_session_participant(
+    session_id: str,
+    req: InviteParticipantRequest,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    Invite an existing registered USER as CO_INTERVIEWER (or reactivate a REVOKED participant).
+    Restricted to OWNER and ADMIN via SessionPermission.MANAGE_PARTICIPANTS.
+    """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.MANAGE_PARTICIPANTS,
+        session_id=session_id,
+    )
+    return await invite_co_interviewer(
+        session_id=session_id,
+        session_dict=access.session,
+        target_user_id=req.user_id,
+        actor_user=current_user,
+    )
+
+
+@router.get("/{session_id}/participants")
+async def get_session_participants(
+    session_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    List all participants for a session, including effective OWNER.
+    Allowed for OWNER, active CO_INTERVIEWER, and ADMIN via SessionPermission.VIEW_INTERVIEW.
+    """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.VIEW_INTERVIEW,
+        session_id=session_id,
+    )
+    return await list_session_participants(
+        session_id=session_id,
+        session_dict=access.session,
+    )
+
+
+@router.delete("/{session_id}/participants/{participant_id}")
+async def revoke_session_participant(
+    session_id: str,
+    participant_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    Idempotently revoke a CO_INTERVIEWER's access, preserving audit history.
+    Restricted to OWNER and ADMIN via SessionPermission.MANAGE_PARTICIPANTS.
+    """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.MANAGE_PARTICIPANTS,
+        session_id=session_id,
+    )
+    return await revoke_participant(
+        session_id=session_id,
+        session_dict=access.session,
+        participant_id=participant_id,
+        actor_user=current_user,
+        active_sessions=active_sessions,
+    )
+
+
 @router.get("/{session_id}")
 async def get_copilot_session(
     session_id: str,
@@ -765,16 +872,7 @@ async def get_copilot_session(
 ):
     try:
         sess = await repo.load_session(session_id)
-        is_admin = (getattr(current_user, "role", "") == "ADMIN")
-        user_id_str = str(current_user.id) if current_user else None
-        user_email = current_user.email if current_user else None
-        if not is_admin:
-            owner_id = str(sess.get("user_id") or "")
-            owner_email = sess.get("organizer_email")
-            if owner_id and owner_id != user_id_str:
-                raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
-            if owner_email and owner_email.strip().lower() != (user_email or "").strip().lower():
-                raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
+        await authorize_session_access(current_user, sess, SessionPermission.VIEW_INTERVIEW, session_id=session_id)
         return sess
     except HTTPException:
         raise
@@ -796,6 +894,8 @@ async def add_copilot_transcript(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.EDIT_PROMPT, session_id=session_id)
     if session_id in active_sessions:
         engine = active_sessions[session_id]["engine"]
         msg = await engine.add_message(req.speaker, req.text)
@@ -828,6 +928,8 @@ async def update_copilot_prompt(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.EDIT_PROMPT, session_id=session_id)
     if session_id in active_sessions:
         active_sessions[session_id]["custom_prompt"] = req.custom_prompt
         try:
@@ -858,6 +960,8 @@ async def get_copilot_status(
         _uuid.UUID(session_id)
     except ValueError:
         raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(current_user, sess_rec, SessionPermission.VIEW_INTERVIEW, session_id=session_id)
     if session_id in active_sessions:
         sess = active_sessions[session_id]
         engine = sess.get("engine")
@@ -923,6 +1027,7 @@ async def get_copilot_status(
 
         return {
             "session_id": session_id,
+            "access_role": access.effective_role,
             "is_active": is_act,
             "service_off": sess.get("service_off", False),
             "status": status_text,
@@ -984,6 +1089,7 @@ async def get_copilot_status(
 
             return {
                 "session_id": session_id,
+                "access_role": access.effective_role,
                 "is_active": False,
                 "service_off": is_service_off,
                 "status": status_text,
@@ -1014,6 +1120,7 @@ async def get_copilot_status(
             readiness = compute_readiness({})
             return {
                 "session_id": session_id,
+                "access_role": access.effective_role,
                 "is_active": False,
                 "status": "Copilot session initializing...",
                 "session_state": "CONNECTED",
@@ -1045,6 +1152,8 @@ async def finalize_copilot_report(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
     # 1. Always check PostgreSQL first for an already persisted final_report
     db_session = None
     try:
@@ -1180,12 +1289,15 @@ async def join_meeting(
     session_id: str,
     req: JoinMeetingRequest,
     active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
     """
     Spawns the Playwright Teams Bot from the Copilot Service.
     The bot joins the Teams meeting and streams audio to the copilot WebSocket.
     """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
     import os
     import sys
     import subprocess
