@@ -27,6 +27,11 @@ from services.interview.src.api.deps import (
 )
 from services.auth.src.deps import get_current_user
 from services.auth.src.models.user import UserModel
+from services.copilot.src.auth import (
+    SessionPermission,
+    authorize_session_access,
+    resolve_session_record,
+)
 from services.interview.src.api.analytics import parse_analytics_date_boundaries
 
 router = APIRouter(prefix="/api")
@@ -110,61 +115,6 @@ class StartSessionRequest(BaseModel):
     interviewer: Optional[str] = None
     candidate_name: Optional[str] = None
 
-async def spawn_teams_bot(session_id: str, meeting_url: str):
-    logger.info(f"[TeamsBot] Spawning Teams Playwright Observer Bot for session {session_id} to meeting: {meeting_url}")
-
-    python_exe = os.path.abspath(sys.executable)
-    script_path = os.path.abspath(
-        os.path.join(os.path.dirname(os.path.dirname(__file__)), "pipeline", "teams_bot.py")
-    )
-    workspace_root = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")
-    )
-
-    logger.info(f"[TeamsBot] python_exe  : {python_exe}")
-    logger.info(f"[TeamsBot] script_path : {script_path}")
-    logger.info(f"[TeamsBot] cwd         : {workspace_root}")
-
-    if not os.path.exists(script_path):
-        logger.error(f"[TeamsBot] Script not found at: {script_path}")
-        return
-
-    try:
-        import subprocess
-        # Use subprocess.Popen (not asyncio) — works on Windows ProactorEventLoop
-        process = subprocess.Popen(
-            [python_exe, script_path, meeting_url, session_id],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=workspace_root,
-        )
-        logger.info(f"[TeamsBot] Subprocess spawned successfully with PID: {process.pid}")
-
-        # Stream output in a background thread so we don't block the event loop
-        def _stream_logs():
-            try:
-                for line in process.stdout:
-                    decoded = line.decode("utf-8", errors="replace").strip()
-                    if decoded:
-                        logger.info(f"[TeamsBot-STDOUT] {decoded}")
-                for line in process.stderr:
-                    decoded = line.decode("utf-8", errors="replace").strip()
-                    if decoded:
-                        logger.info(f"[TeamsBot-STDERR] {decoded}")
-            except Exception as e:
-                logger.warning(f"[TeamsBot] Log streaming error: {e}")
-
-        import threading
-        t = threading.Thread(target=_stream_logs, daemon=True)
-        t.start()
-
-    except FileNotFoundError as e:
-        logger.error(f"[TeamsBot] Executable or script not found: {e}")
-    except PermissionError as e:
-        logger.error(f"[TeamsBot] Permission denied spawning subprocess: {e}")
-    except Exception as e:
-        logger.error(f"[TeamsBot] Failed to spawn Teams observer bot process: {type(e).__name__}: {e}")
-
 @router.post("/interviews/start")
 async def start_interview(
     req: StartSessionRequest,
@@ -210,7 +160,7 @@ async def start_interview(
         async def _spawn_interview_browser_bot():
             try:
                 import httpx
-                browser_url = os.getenv("BROWSER_SERVICE_URL", os.getenv("BROWSER_URL", "http://127.0.0.1:8002"))
+                browser_url = os.getenv("BROWSER_SERVICE_URL", os.getenv("BROWSER_URL", "http://browser-service:8002"))
                 async with httpx.AsyncClient(timeout=60.0) as client:
                     resp = await client.post(
                         f"{browser_url}/join-meeting",
@@ -390,6 +340,7 @@ async def stop_interview(
         raise HTTPException(status_code=404, detail="Session not found.")
         
     sess = active_sessions[session_id]
+    await authorize_session_access(current_user, sess, SessionPermission.STOP_INTERVIEW, session_id=session_id)
     sess["is_active"] = False
     sess["status"] = "Interview Completed and Saved."
     
@@ -442,6 +393,8 @@ async def update_interview_prompt(
     active_sessions=Depends(get_active_sessions),
     current_user=Depends(get_current_user),
 ):
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.EDIT_PROMPT, session_id=session_id)
     if session_id in active_sessions:
         sess = active_sessions[session_id]
         sess["custom_prompt"] = req.custom_prompt
@@ -473,6 +426,8 @@ async def get_session_status(
     active_sessions=Depends(get_active_sessions),
     current_user=Depends(get_current_user),
 ):
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.VIEW_INTERVIEW, session_id=session_id)
     if session_id in active_sessions:
         sess = active_sessions[session_id]
         return {
@@ -748,9 +703,24 @@ async def list_interviews(
 
         copilot_active = getattr(request.app.state, "copilot_sessions", {})
 
-        def _session_matches_user(s_dict: dict) -> bool:
-            if is_admin and filter_all_users:
-                return True
+        # Preload active shared session memberships for the target user (1 query, no N+1)
+        shared_roles_by_sid: Dict[str, str] = {}
+        if not (is_admin and filter_all_users) and target_user_id:
+            try:
+                from services.copilot.src.models.copilot import InterviewParticipantModel
+                p_rows = await InterviewParticipantModel.filter(
+                    user_id=str(target_user_id),
+                    status="ACTIVE",
+                    revoked_at__isnull=True,
+                ).values("session_id", "role")
+                for pr in p_rows:
+                    psid = str(pr.get("session_id") or "")
+                    if psid:
+                        shared_roles_by_sid[psid] = str(pr.get("role") or "CO_INTERVIEWER")
+            except Exception as p_err:
+                logger.debug(f"[Discovery] Participant preload notice: {p_err}")
+
+        def _is_owner_record(s_dict: dict) -> bool:
             s_uid = str(s_dict.get("user_id") or "")
             s_email = str(s_dict.get("organizer_email") or s_dict.get("organizer") or "").strip().lower()
             t_uid = str(target_user_id or "")
@@ -758,6 +728,26 @@ async def list_interviews(
             matches_uid = bool(t_uid and s_uid and s_uid == t_uid)
             matches_email = bool(t_email and s_email and s_email == t_email)
             return matches_uid or matches_email
+
+        def _session_matches_user(s_dict: dict) -> bool:
+            if is_admin and filter_all_users:
+                return True
+            if _is_owner_record(s_dict):
+                return True
+            sid_str = str(s_dict.get("session_id") or "")
+            return bool(sid_str and sid_str in shared_roles_by_sid)
+
+        def _annotate_access_metadata(rec: dict, sid_str: str) -> None:
+            if _is_owner_record(rec):
+                rec["access_role"] = "OWNER"
+                rec["is_shared"] = False
+            elif sid_str in shared_roles_by_sid:
+                role_val = shared_roles_by_sid[sid_str]
+                rec["access_role"] = role_val
+                rec["is_shared"] = (role_val != "OWNER")
+            elif is_admin:
+                rec["access_role"] = "ADMIN"
+                rec["is_shared"] = False
 
         def _session_matches_search(s_dict: dict, query_str: str) -> bool:
             q = query_str.lower().strip()
@@ -964,11 +954,13 @@ async def list_interviews(
                             rec["timestamp"] = active_c["timestamp"]
 
                 if rec is not None:
+                    rec_sid = str(rec.get("session_id") or sid)
+                    _annotate_access_metadata(rec, rec_sid)
                     rec["interviewer"] = resolve_actual_interviewer(rec)
                     if not rec.get("organizer_email") and not rec.get("organizer"):
                         rec["organizer_email"] = "admin@voicebot.com" if is_admin else user_email
                         rec["organizer"] = rec["organizer_email"]
-                    rec["is_ongoing"] = is_session_ongoing(str(rec.get("session_id") or sid), rec, active_sessions, copilot_active)
+                    rec["is_ongoing"] = is_session_ongoing(rec_sid, rec, active_sessions, copilot_active)
                     rec["timestamp"] = normalize_iso_timestamp(rec.get("timestamp"))
                     page_records.append(rec)
 
@@ -1101,11 +1093,13 @@ async def list_interviews(
         copilot_active = getattr(request.app.state, "copilot_sessions", {})
         # Resolve actual interviewer name, organizer fields, authoritative is_ongoing status, and normalized timestamp for every record
         for rec in records_by_id.values():
+            rec_sid = str(rec.get("session_id") or "")
+            _annotate_access_metadata(rec, rec_sid)
             rec["interviewer"] = resolve_actual_interviewer(rec)
             if not rec.get("organizer_email") and not rec.get("organizer"):
                 rec["organizer_email"] = "admin@voicebot.com" if is_admin else user_email
                 rec["organizer"] = rec["organizer_email"]
-            rec["is_ongoing"] = is_session_ongoing(str(rec.get("session_id") or ""), rec, active_sessions, copilot_active)
+            rec["is_ongoing"] = is_session_ongoing(rec_sid, rec, active_sessions, copilot_active)
             rec["timestamp"] = normalize_iso_timestamp(rec.get("timestamp"))
 
         total = len(records_by_id)
@@ -1224,14 +1218,8 @@ async def get_interview(
     if not session_data:
         raise HTTPException(status_code=404, detail="Session not found.")
 
-    # Check RBAC access
-    if not is_admin:
-        owner_id = str(session_data.get("user_id") or "")
-        owner_email = session_data.get("organizer_email")
-        if owner_id and owner_id != user_id_str:
-            raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
-        if owner_email and owner_email.strip().lower() != (user_email or "").strip().lower():
-            raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
+    # Centralized RBAC & Participant access check
+    await authorize_session_access(current_user, session_data, SessionPermission.VIEW_INTERVIEW, session_id=session_id)
 
     # Resolve actual interviewer name, authoritative is_ongoing status, and normalized timestamp
     session_data["interviewer"] = resolve_actual_interviewer(session_data)

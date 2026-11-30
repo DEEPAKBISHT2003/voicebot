@@ -166,8 +166,7 @@ async def test_auto_disconnect_after_60_seconds_empty(tmp_path):
     # First 2 checks: in meeting admission stabilization
     # Checks 3-5: empty observations (reaches 3 consecutive debounce threshold)
     # Check 6+: time advanced by 60s -> auto-disconnect triggers
-    with patch("time.monotonic", side_effect=mock_monotonic), \
-         patch("services.browser.src.teams.meeting.is_really_in_meeting", new=AsyncMock(return_value=(True, "IN_MEETING", {}))), \
+    with patch("services.browser.src.teams.meeting.is_really_in_meeting", new=AsyncMock(return_value=(True, "IN_MEETING", {}))), \
          patch.object(meeting, "detect_participants", new=AsyncMock(return_value=("CONFIRMED_EMPTY", 0, {"bot_only": True}))):
 
         # Run 2 iterations to confirm admission

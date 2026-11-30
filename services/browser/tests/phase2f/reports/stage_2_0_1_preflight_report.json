@@ -1,0 +1,33 @@
+{
+  "timestamp": "2026-11-27T11:29:02.681439+00:00",
+  "platform": "win32",
+  "architecture": "AMD64",
+  "os_release": "11",
+  "os_version": "10.0.26200",
+  "environment_classification": "bare_metal_windows_dell_inc",
+  "virtualization_detected": false,
+  "virtualization_vendor": null,
+  "system_manufacturer": "Dell Inc.",
+  "system_product_name": "Latitude 7480",
+  "container_detected": false,
+  "container_engine": null,
+  "pid_namespace_isolated": false,
+  "pid_namespace_depth": 1,
+  "cgroup_isolated": false,
+  "cgroup_path": null,
+  "cgroup_limits": {},
+  "effective_capabilities": null,
+  "privileged_container": false,
+  "host_pid_shared": false,
+  "host_mounts_safe": true,
+  "process_visibility_bounded": true,
+  "process_count": 0,
+  "operator_certified_flag": false,
+  "operator_snapshot_confirmed": false,
+  "isolation_boundary_type": "none_physical_desktop",
+  "reasons": [
+    "Physical bare-metal Windows host detected (Manufacturer: 'Dell Inc.', Product: 'Latitude 7480'). Execution refused under Mandatory Safety Constraint 2.2 to protect development workstation. Operator certified flag (False) cannot override bare-metal physical hardware."
+  ],
+  "verdict": "STAGE 2.0.1 BLOCKED \u2014 WINDOWS CONTAINMENT",
+  "is_safe": false
+}

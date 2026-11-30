@@ -19,7 +19,7 @@ import json
 import uuid
 import datetime
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch, mock_open
 from fastapi.testclient import TestClient
 from fastapi import WebSocketDisconnect
 
@@ -102,8 +102,8 @@ async def test_post_native_caption_success(tmp_path):
         caption_sequence=2
     )
 
-    with patch("os.path.exists", return_value=False), \
-         patch("builtins.open", MagicMock()):
+    with patch("os.makedirs"), \
+         patch("builtins.open", mock_open()):
         resp = await post_native_caption(session_id, req, active_sessions)
         assert resp["status"] == "recorded"
         assert "event_id" in resp

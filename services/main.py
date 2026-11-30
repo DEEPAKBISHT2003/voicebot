@@ -348,6 +348,24 @@ async def startup_auth_and_schema():
                     UNIQUE (provider, tenant_id, provider_user_id)
                 );
             """)
+
+            # Ensure interview_participants table exists in SQLite
+            await conn.execute_query("""
+                CREATE TABLE IF NOT EXISTS interview_participants (
+                    id CHAR(36) PRIMARY KEY,
+                    session_id CHAR(36) NOT NULL,
+                    user_id CHAR(36) NOT NULL,
+                    role VARCHAR(32) NOT NULL DEFAULT 'CO_INTERVIEWER',
+                    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+                    invited_by CHAR(36),
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    revoked_at TIMESTAMP,
+                    UNIQUE (session_id, user_id)
+                );
+            """)
+            await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_ip_user_status ON interview_participants (user_id, status);")
+            await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_ip_session_status ON interview_participants (session_id, status);")
         else:
             try:
                 _, table_rows = await conn.execute_query(
@@ -397,6 +415,24 @@ async def startup_auth_and_schema():
                         CONSTRAINT uq_user_external_identities UNIQUE (provider, tenant_id, provider_user_id)
                     );
                 """)
+
+            if "interview_participants" not in existing_tables and "copilot_sessions" in existing_tables and "users" in existing_tables:
+                await conn.execute_query("""
+                    CREATE TABLE IF NOT EXISTS interview_participants (
+                        id UUID PRIMARY KEY,
+                        session_id UUID NOT NULL,
+                        user_id UUID NOT NULL,
+                        role VARCHAR(32) NOT NULL DEFAULT 'CO_INTERVIEWER',
+                        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+                        invited_by UUID,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        revoked_at TIMESTAMPTZ,
+                        CONSTRAINT uq_interview_participants_session_user UNIQUE (session_id, user_id)
+                    );
+                """)
+                await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_ip_user_status ON interview_participants (user_id, status);")
+                await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_ip_session_status ON interview_participants (session_id, status);")
 
         # Safely generate and verify all schemas/indexes (columns guaranteed to exist on pre-existing tables)
         await Tortoise.generate_schemas(safe=True)

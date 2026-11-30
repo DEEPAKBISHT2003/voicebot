@@ -295,8 +295,17 @@ class PostgresInterviewRepository(IInterviewRepository):
                     parsed_uid = None
             
             uid_param = parsed_uid if (dialect == "postgres" and parsed_uid) else (str(parsed_uid) if parsed_uid else user_id)
-            where_clauses.append("(user_id = ? OR organizer_email = ?)")
-            base_params.extend([uid_param, organizer_email])
+            if uid_param is not None:
+                where_clauses.append(
+                    "(user_id = ? OR organizer_email = ? OR session_id IN ("
+                    "SELECT session_id FROM interview_participants "
+                    "WHERE user_id = ? AND status = 'ACTIVE' AND revoked_at IS NULL"
+                    "))"
+                )
+                base_params.extend([uid_param, organizer_email, uid_param])
+            else:
+                where_clauses.append("(user_id = ? OR organizer_email = ?)")
+                base_params.extend([uid_param, organizer_email])
 
         if search:
             search_str = search.strip()

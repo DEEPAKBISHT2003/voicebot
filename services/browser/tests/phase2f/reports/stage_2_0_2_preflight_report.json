@@ -1,0 +1,38 @@
+{
+  "timestamp": "2026-11-27T15:41:02.593589+00:00",
+  "platform": "linux",
+  "architecture": "x86_64",
+  "os_release": "6.6.114.1-microsoft-standard-WSL2",
+  "os_version": "#1 SMP PREEMPT_DYNAMIC Mon Dec  1 20:46:23 UTC 2025",
+  "environment_classification": "wsl_docker_container_docker",
+  "virtualization_detected": false,
+  "virtualization_vendor": null,
+  "system_manufacturer": null,
+  "system_product_name": null,
+  "container_detected": true,
+  "container_engine": "docker",
+  "pid_namespace_isolated": true,
+  "pid_namespace_depth": 1,
+  "cgroup_isolated": false,
+  "cgroup_path": null,
+  "cgroup_limits": {
+    "pids_max": "9435",
+    "memory_max": "max",
+    "cpu_max": "max 100000"
+  },
+  "effective_capabilities": "00000000a80425fb",
+  "privileged_container": true,
+  "host_pid_shared": false,
+  "host_mounts_safe": true,
+  "process_visibility_bounded": true,
+  "process_count": 2,
+  "operator_certified_flag": false,
+  "operator_snapshot_confirmed": false,
+  "isolation_boundary_type": "wsl_unconfined",
+  "reasons": [
+    "WSL environment detected (WSL kernel detected via /proc/version). WSL shares kernel, filesystems, and process namespace with the Windows host and lacks disposable snapshot restoration. Execution blocked.",
+    "Host Windows filesystem mounted via DrvFS/9p at '/app'"
+  ],
+  "verdict": "STAGE 2.0.2 BLOCKED \u2014 WSL ENVIRONMENT",
+  "is_safe": false
+}
