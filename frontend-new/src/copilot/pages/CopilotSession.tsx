@@ -25,7 +25,7 @@ import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } f
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
 import { TechnicalCodingInterviewerPanel } from '../components/TechnicalCodingInterviewerPanel';
 import { TechnicalCodingReportSection } from '../components/TechnicalCodingReportSection';
-import { stopCopilot, serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf, getCandidateLinkStatus } from '../../api/copilot';
+import { serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf, getCandidateLinkStatus } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
 import { useAuth } from '../../context/AuthContext';
 
