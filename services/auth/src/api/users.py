@@ -61,12 +61,13 @@ async def list_user_directory(
                     detail="Only interview owners or administrators can access the user directory.",
                 )
 
-    users = await UserModel.filter(is_active=True, role="USER").order_by("name", "email")
+    users = await UserModel.filter(is_active=True, role__in=["USER", "ADMIN"]).order_by("name", "email")
     return [
         {
             "id": str(u.id),
             "email": u.email,
             "name": u.name,
+            "role": u.role,
         }
         for u in users
         if str(u.id) != str(current_user.id)

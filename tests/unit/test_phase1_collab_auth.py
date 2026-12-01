@@ -164,11 +164,26 @@ async def test_authorize_session_access_matrix(db_setup):
     res_email = await authorize_session_access(email_owner, session, SessionPermission.EDIT_PROMPT)
     assert res_email.effective_role == "OWNER"
 
-    # ADMIN global access -> all permissions
-    for perm in SessionPermission:
+    # ADMIN global access on another user's session -> read/pin allowed, lifecycle/prompt/participants denied
+    for perm in (
+        SessionPermission.VIEW_INTERVIEW,
+        SessionPermission.VIEW_TRANSCRIPT,
+        SessionPermission.VIEW_SUGGESTIONS,
+        SessionPermission.PIN_PERSONAL_QUESTIONS,
+    ):
         res_adm = await authorize_session_access(admin, session, perm)
         assert res_adm.effective_role == "ADMIN"
         assert res_adm.is_admin is True
+
+    for denied_perm in (
+        SessionPermission.EDIT_PROMPT,
+        SessionPermission.STOP_INTERVIEW,
+        SessionPermission.LIFECYCLE_CONTROLS,
+        SessionPermission.MANAGE_PARTICIPANTS,
+    ):
+        with pytest.raises(HTTPException) as exc_adm:
+            await authorize_session_access(admin, session, denied_perm)
+        assert exc_adm.value.status_code == 403
 
     # CO_INTERVIEWER -> read/pin allowed, prompt edit & lifecycle denied
     for perm in (
@@ -329,9 +344,10 @@ def test_endpoint_rbac_and_ws_ticket_enforcement():
             pass
     assert ws_replay.value.code == 1008
 
-    # 4. OWNER and ADMIN can edit prompt
+    # 4. OWNER can edit prompt; observing ADMIN gets 403 on prompt edit (retains /ws-ticket)
     holder["user"] = owner
     assert client.patch(f"/api/copilot/{sid}/prompt", json={"custom_prompt": "owner prompt"}).status_code == 200
 
     holder["user"] = admin
-    assert client.patch(f"/api/copilot/{sid}/prompt", json={"custom_prompt": "admin prompt"}).status_code == 200
+    assert client.patch(f"/api/copilot/{sid}/prompt", json={"custom_prompt": "admin prompt"}).status_code == 403
+    assert client.post(f"/api/copilot/{sid}/ws-ticket").status_code == 200

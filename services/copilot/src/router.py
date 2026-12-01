@@ -204,8 +204,7 @@ async def stop_copilot(
     current_user=Depends(get_current_user),
 ):
     sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
-    if sess_rec is not None:
-        await authorize_session_access(current_user, sess_rec, SessionPermission.STOP_INTERVIEW, session_id=session_id)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.STOP_INTERVIEW, session_id=session_id)
 
     if session_id in active_sessions:
 
@@ -647,8 +646,7 @@ async def service_off_copilot(
     Invokes the EXACT same teardown path as automatic disconnect.
     """
     sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
-    if sess_rec is not None:
-        await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
 
     logger.info(f"[CopilotServiceOff] Received SERVICE OFF request for session: {session_id}")
     return await execute_service_off_teardown(

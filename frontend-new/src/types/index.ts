@@ -35,6 +35,7 @@ export interface SessionParticipant {
   email: string | null;
   name: string | null;
   role: 'OWNER' | 'CO_INTERVIEWER' | string;
+  global_role?: 'USER' | 'ADMIN' | string | null;
   status: 'ACTIVE' | 'REVOKED' | string;
   invited_by: string | null;
   created_at: string | null;
@@ -52,6 +53,7 @@ export interface UserDirectoryEntry {
   id: string;
   email: string;
   name: string | null;
+  role?: 'USER' | 'ADMIN' | string;
 }
 
 export interface StartSessionRequest {
