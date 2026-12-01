@@ -47,7 +47,6 @@ const DEFAULT_PYTHON_STARTER = `# Write your Python solution below
 
 const EXECUTABLE_LANGUAGES = new Set(['python', 'javascript', 'java', 'csharp', 'typescript']);
 const QUERY_LANGUAGES = new Set(['sql', 'xquery']);
-const ALL_SUPPORTED_LANGUAGES = new Set([...EXECUTABLE_LANGUAGES, ...QUERY_LANGUAGES]);
 const ACCEPTED_SUBMISSION_STATUSES = new Set(['SUBMITTED', 'RUNNING_TESTS', 'GRADED']);
 
 const LANGUAGE_LABELS: Record<string, string> = {
@@ -56,8 +55,22 @@ const LANGUAGE_LABELS: Record<string, string> = {
   java: 'JAVA',
   csharp: 'C#',
   typescript: 'TYPESCRIPT',
+  cpp: 'C++',
+  go: 'GO',
+  rust: 'RUST',
+  scala: 'SCALA',
+  ruby: 'RUBY',
+  kotlin: 'KOTLIN',
+  swift: 'SWIFT',
+  php: 'PHP',
+  elixir: 'ELIXIR',
+  r: 'R',
+  c: 'C',
   sql: 'SQL',
   xquery: 'XQUERY',
+  system_design: 'SYSTEM DESIGN',
+  api_design: 'API DESIGN',
+  text: 'WRITTEN RESPONSE',
 };
 
 const MONACO_LANGUAGE_MAP: Record<string, string> = {
@@ -66,6 +79,17 @@ const MONACO_LANGUAGE_MAP: Record<string, string> = {
   java: 'java',
   csharp: 'csharp',
   typescript: 'typescript',
+  cpp: 'cpp',
+  go: 'go',
+  rust: 'rust',
+  scala: 'scala',
+  ruby: 'ruby',
+  kotlin: 'kotlin',
+  swift: 'swift',
+  php: 'php',
+  elixir: 'elixir',
+  r: 'r',
+  c: 'c',
   sql: 'sql',
   xquery: 'xml',
 };
@@ -76,6 +100,15 @@ const DEFAULT_STARTERS: Record<string, string> = {
   java: 'public class Main {\n    public static void main(String[] args) {\n        // Write your Java solution below\n    }\n}\n',
   csharp: 'using System;\n\npublic class Program {\n    public static void Main(string[] args) {\n        // Write your C# solution below\n    }\n}\n',
   typescript: '// Write your TypeScript solution below\n',
+  cpp: '// Write your C++ solution below\n#include <iostream>\n\nint main() {\n    return 0;\n}\n',
+  go: '// Write your Go solution below\npackage main\n\nfunc main() {\n}\n',
+  rust: '// Write your Rust solution below\nfn main() {\n}\n',
+  scala: '// Write your Scala solution below\nobject Main extends App {\n}\n',
+  ruby: '# Write your Ruby solution below\n',
+  kotlin: '// Write your Kotlin solution below\nfun main() {\n}\n',
+  swift: '// Write your Swift solution below\n',
+  php: '<?php\n// Write your PHP solution below\n',
+  elixir: '# Write your Elixir solution below\n',
   sql: '-- Write your SQL query below\n',
   xquery: '(: Write your XQuery expression below :)\n',
 };
@@ -89,7 +122,7 @@ function resolveAvailableLanguages(
       new Set(
         items
           .map((l) => String(l || '').trim().toLowerCase())
-          .filter((l) => ALL_SUPPORTED_LANGUAGES.has(l))
+          .filter(Boolean)
       )
     );
 
@@ -100,8 +133,18 @@ function resolveAvailableLanguages(
     if (question.programming_language) {
       return filterValid(question.programming_language.split(','));
     }
-    if (question.topic && ALL_SUPPORTED_LANGUAGES.has(question.topic.trim().toLowerCase())) {
-      return [question.topic.trim().toLowerCase()];
+    if (question.response_format === 'text_or_code' && !question.editor_language) {
+      return [question.topic ? question.topic.trim().toLowerCase() : 'text'];
+    }
+    if (question.topic) {
+      const topicNorm = question.topic.trim().toLowerCase();
+      const sessAll = new Set([
+        ...(sessionData?.languages || []),
+        ...(sessionData?.query_languages || []),
+      ].map((l) => String(l || '').trim().toLowerCase()));
+      if (sessAll.has(topicNorm) || EXECUTABLE_LANGUAGES.has(topicNorm) || QUERY_LANGUAGES.has(topicNorm)) {
+        return [topicNorm];
+      }
     }
   }
 
@@ -550,17 +593,34 @@ export const CandidateTechnicalCoding: React.FC = () => {
     selectedLanguage && availableLanguages.includes(selectedLanguage)
       ? selectedLanguage
       : availableLanguages[0] || null;
-  const isQueryLanguage = Boolean(activeLanguage && QUERY_LANGUAGES.has(activeLanguage));
-  const monacoLanguage = activeLanguage ? (MONACO_LANGUAGE_MAP[activeLanguage] || 'plaintext') : 'plaintext';
+  const responseFormat =
+    question?.response_format ||
+    (activeLanguage && QUERY_LANGUAGES.has(activeLanguage) ? 'query' : 'code');
+  const isTextDesignQuestion = responseFormat === 'text_or_code' && !question?.editor_language;
+  const isQueryLanguage =
+    responseFormat === 'query' || Boolean(activeLanguage && QUERY_LANGUAGES.has(activeLanguage));
+  const runtimeSupported = (() => {
+    if (!activeLanguage || isQueryLanguage || isTextDesignQuestion) return false;
+    if (typeof question?.runtime_supported === 'boolean') return question.runtime_supported;
+    if (question?.execution_mode) return question.execution_mode === 'run_and_submit';
+    if (Array.isArray(sessionData?.runtime_languages)) {
+      return sessionData.runtime_languages.includes(activeLanguage);
+    }
+    return EXECUTABLE_LANGUAGES.has(activeLanguage);
+  })();
+  const canRunCode = Boolean(activeLanguage && runtimeSupported && !isQueryLanguage && !isTextDesignQuestion);
+  const monacoLanguage =
+    question?.editor_language ||
+    (activeLanguage ? (MONACO_LANGUAGE_MAP[activeLanguage] || activeLanguage) : 'plaintext');
 
   useEffect(() => {
     if (activeLanguage !== selectedLanguage) {
       setSelectedLanguage(activeLanguage);
     }
-    if (isQueryLanguage && activeConsoleTab === 'stdin') {
+    if (!canRunCode && activeConsoleTab === 'stdin') {
       setActiveConsoleTab('output');
     }
-  }, [activeLanguage, selectedLanguage, isQueryLanguage, activeConsoleTab]);
+  }, [activeLanguage, selectedLanguage, canRunCode, activeConsoleTab]);
 
   const getActiveCode = useCallback((): string => {
     if (!activeLanguage) return '';
@@ -591,7 +651,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
   // Phase 4 & 5: Candidate code execution handler (executable languages only)
   const handleRunCode = async () => {
     const token = tokenRef.current;
-    if (!token || isRunning || isRoundPaused || isQuestionLocked || !activeLanguage || QUERY_LANGUAGES.has(activeLanguage)) return;
+    if (!token || isRunning || isRoundPaused || isQuestionLocked || !activeLanguage || !canRunCode) return;
 
     const sourceCode = getActiveCode();
     if (!sourceCode || !sourceCode.trim()) {
@@ -1164,7 +1224,20 @@ export const CandidateTechnicalCoding: React.FC = () => {
                 <span className="hidden sm:inline">Reset</span>
               </button>
 
-              {!isQueryLanguage && activeLanguage && (
+              {activeLanguage && !canRunCode && !isQuestionLocked && (
+                <span
+                  data-testid="submit-only-mode-badge"
+                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-950/70 text-amber-300 border border-amber-700/60"
+                >
+                  {isTextDesignQuestion
+                    ? 'Design / Conceptual (Submit-Only)'
+                    : isQueryLanguage
+                      ? 'Query (Submit-Only)'
+                      : 'Submit-Only (AI Review)'}
+                </span>
+              )}
+
+              {canRunCode && (
                 <button
                   type="button"
                   onClick={handleRunCode}
@@ -1266,33 +1339,49 @@ export const CandidateTechnicalCoding: React.FC = () => {
             </div>
           )}
 
-          {/* Monaco Editor Container */}
-          <div data-testid="monaco-editor-container" className="flex-1 w-full min-h-[220px] md:min-h-0 relative">
-            <Editor
-              height="100%"
-              language={monacoLanguage}
-              value={getActiveCode()}
-              theme="vs-dark"
-              onChange={handleCodeChange}
-              loading={
-                <div className="flex items-center justify-center h-full text-slate-500 text-xs">
-                  <Loader2 className="h-5 w-5 animate-spin mr-2 text-indigo-400" />
-                  Loading Monaco Editor...
-                </div>
-              }
-              options={{
-                minimap: { enabled: false },
-                fontSize: 14,
-                lineNumbers: 'on',
-                automaticLayout: true,
-                scrollBeyondLastLine: false,
-                wordWrap: 'on',
-                tabSize: activeLanguage === 'python' || activeLanguage === 'java' || activeLanguage === 'csharp' ? 4 : 2,
-                cursorBlinking: 'smooth',
-                renderLineHighlight: 'all',
-              }}
-            />
-          </div>
+          {/* Editor / Structured Design Response Container */}
+          {isTextDesignQuestion ? (
+            <div data-testid="design-response-container" className="flex-1 w-full min-h-[220px] md:min-h-0 flex flex-col bg-[#1e1e1e] p-4">
+              <div className="text-[11px] text-slate-400 mb-2">
+                Provide a clear, structured architecture/design explanation (components, APIs, data flow, trade-offs, and scalability).
+              </div>
+              <textarea
+                data-testid="design-response-textarea"
+                value={getActiveCode()}
+                onChange={(e) => handleCodeChange(e.target.value)}
+                disabled={isQuestionLocked || isRoundPaused}
+                placeholder="Write your system/API design or technical response here..."
+                className="flex-1 w-full bg-[#181818] text-slate-100 border border-[#333333] rounded-lg p-3 text-sm font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none disabled:opacity-70"
+              />
+            </div>
+          ) : (
+            <div data-testid="monaco-editor-container" className="flex-1 w-full min-h-[220px] md:min-h-0 relative">
+              <Editor
+                height="100%"
+                language={monacoLanguage}
+                value={getActiveCode()}
+                theme="vs-dark"
+                onChange={handleCodeChange}
+                loading={
+                  <div className="flex items-center justify-center h-full text-slate-500 text-xs">
+                    <Loader2 className="h-5 w-5 animate-spin mr-2 text-indigo-400" />
+                    Loading Monaco Editor...
+                  </div>
+                }
+                options={{
+                  minimap: { enabled: false },
+                  fontSize: 14,
+                  lineNumbers: 'on',
+                  automaticLayout: true,
+                  scrollBeyondLastLine: false,
+                  wordWrap: 'on',
+                  tabSize: activeLanguage === 'python' || activeLanguage === 'java' || activeLanguage === 'csharp' ? 4 : 2,
+                  cursorBlinking: 'smooth',
+                  renderLineHighlight: 'all',
+                }}
+              />
+            </div>
+          )}
 
           {/* Bottom Execution Console Panel (Output & Stdin) */}
           <div data-testid="execution-console-panel" className="h-52 bg-[#181818] border-t border-[#333333] flex flex-col shrink-0">
@@ -1325,7 +1414,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
                   )}
                 </button>
 
-                {!isQueryLanguage && (
+                {canRunCode && (
                   <button
                     type="button"
                     data-testid="tab-console-stdin"

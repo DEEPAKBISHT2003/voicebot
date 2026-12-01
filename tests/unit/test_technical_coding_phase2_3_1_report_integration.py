@@ -1132,8 +1132,8 @@ class TestPhase236MultiQuestionReportAggregation:
 
             report = run_async(TechnicalCodingReportService.aggregate_technical_coding_report(copilot_sid))
 
-        assert len(report["question_reports"]) == 3
-        qr1, qr2, qr3 = report["question_reports"]
+        assert len(report["question_reports"]) == 2
+        qr1, qr2 = report["question_reports"]
 
         assert qr1["qualitative_evaluation"]["evaluation_status"] == "COMPLETED"
         assert qr1["qualitative_evaluation"]["overall_score"] == 9
@@ -1141,13 +1141,6 @@ class TestPhase236MultiQuestionReportAggregation:
         assert qr2["qualitative_evaluation"]["evaluation_status"] == "FAILED"
         assert qr2["qualitative_evaluation"]["error"] == "DeepSeek timeout"
         assert qr2["qualitative_evaluation"]["overall_score"] is None
-
-        assert qr3["attempts_count"] == 0
-        assert qr3["latest_submission"] is None
-        assert qr3["selected_submission"] is None
-        assert qr3["submission_history"] == []
-        assert qr3["deterministic_evaluation"]["deterministic_score"] is None
-        assert qr3["qualitative_evaluation"]["evaluation_status"] == "NOT_STARTED"
 
     def test_05_multiple_coding_sessions_preserve_question_reports(self):
         copilot_sid = uuid.uuid4()
@@ -1277,8 +1270,8 @@ class TestPhase236MultiQuestionReportAggregation:
              patch.object(TechnicalCodingEvaluationModel, "filter", return_value=MockQuerySet([ev1_done])):
             unattempted_q2_report = run_async(TechnicalCodingReportService.aggregate_technical_coding_report(copilot_sid))
 
-        assert unattempted_q2_report["question_reports"][1]["attempts_count"] == 0
-        assert unattempted_q2_report["question_reports"][1]["qualitative_evaluation"]["evaluation_status"] == "NOT_STARTED"
+        assert len(unattempted_q2_report["question_reports"]) == 1
+        assert unattempted_q2_report["question_reports"][0]["question_id"] == str(q1.id)
         with patch.object(TechnicalCodingSessionModel, "filter", side_effect=AssertionError("Should not hit DB")):
             _, changed_d = run_async(
                 TechnicalCodingReportService.refresh_report_technical_coding(copilot_sid, {"technical_coding": unattempted_q2_report})
@@ -1609,6 +1602,40 @@ class TestPhase2314ScoringAndReportSimplification:
         # Original in-memory/DB record remains completely untouched
         assert "best_practices" in legacy_ev.evaluation_data["dimensions"]
         assert legacy_ev.strengths == ["Legacy strength"]
+
+    def test_05_excludes_unpublished_or_unsubmitted_questions_from_report(self):
+        """Only published questions with candidate submissions appear in question_reports and questions."""
+        copilot_sid = uuid.uuid4()
+        session = make_test_session(copilot_sid=copilot_sid)
+
+        q1 = make_test_question(sess_id=session.id, question_number=1, title="Published & Submitted (Superseded)")
+        q1.status = "SUPERSEDED"
+        q1.published_at = datetime.now(timezone.utc)
+
+        q2 = make_test_question(sess_id=session.id, question_number=2, title="Unpublished Draft")
+        q2.status = "GENERATED"
+        q2.published_at = None
+
+        q3 = make_test_question(sess_id=session.id, question_number=3, title="Published & Submitted (Completed)")
+        q3.status = "COMPLETED"
+        q3.published_at = datetime.now(timezone.utc)
+
+        q4 = make_test_question(sess_id=session.id, question_number=4, title="Published Without Submission")
+        q4.status = "PUBLISHED"
+        q4.published_at = datetime.now(timezone.utc)
+
+        s1 = make_test_submission(sess_id=session.id, q_id=q1.id, sub_num=1)
+        s3 = make_test_submission(sess_id=session.id, q_id=q3.id, sub_num=1)
+
+        with patch.object(TechnicalCodingSessionModel, "filter", return_value=MockQuerySet([session])), \
+             patch.object(TechnicalCodingQuestionModel, "filter", return_value=MockQuerySet([q1, q2, q3, q4])), \
+             patch.object(TechnicalCodingSubmissionModel, "filter", return_value=MockQuerySet([s1, s3])), \
+             patch.object(TechnicalCodingEvaluationModel, "filter", return_value=MockQuerySet([])):
+            report = run_async(TechnicalCodingReportService.aggregate_technical_coding_report(copilot_sid))
+
+        assert len(report["question_reports"]) == 2
+        assert [qr["question_id"] for qr in report["question_reports"]] == [str(q1.id), str(q3.id)]
+        assert [q["question_id"] for q in report["questions"]] == [str(q1.id), str(q3.id)]
 
 
 

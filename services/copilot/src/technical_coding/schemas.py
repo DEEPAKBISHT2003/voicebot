@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import List, Optional, Dict, Any, Union
 from pydantic import BaseModel, Field, validator, ConfigDict
 from services.copilot.src.technical_coding.constants import (
@@ -24,6 +25,121 @@ from services.copilot.src.technical_coding.constants import (
     validate_rubric_weights,
     calculate_weighted_score,
 )
+from services.copilot.src.technical_coding.runtime_registry import (
+    ExecutionMode,
+    runtime_registry,
+)
+
+
+class TopicCategory(str, Enum):
+    """Conceptual categories for Technical Coding Round topics."""
+    PROGRAMMING_LANGUAGE = "programming_language"
+    QUERY_GENERALIZED = "query_generalized"
+    DATA_CODING_DOMAIN = "data_coding_domain"
+    ALGORITHM_DATA_STRUCTURE = "algorithm_data_structure"
+    SYSTEM_API_DESIGN = "system_api_design"
+
+
+class TopicProvenance(str, Enum):
+    """Origin of a Technical Coding topic."""
+    JD_DERIVED = "jd_derived"
+    INTERVIEWER_ADDED = "interviewer_added"
+
+
+class CandidateResponseFormat(str, Enum):
+    """Expected candidate answer format for a topic."""
+    CODE = "code"
+    QUERY = "query"
+    TEXT_OR_CODE = "text_or_code"
+
+
+class TopicExecutionCapability(BaseModel):
+    """Optional runtime execution capability metadata resolved via runtime_registry."""
+    runtime_supported: bool = False
+    execution_mode: ExecutionMode = ExecutionMode.SUBMIT_ONLY
+
+
+class TopicDescriptor(BaseModel):
+    """
+    Structured topic descriptor decoupling topic identity and provenance
+    from runtime/compiler availability.
+    """
+    id: str = Field(..., min_length=1, max_length=64, description="Canonical lowercase topic identifier")
+    label: str = Field(..., min_length=1, max_length=100, description="Human-readable display label")
+    category: TopicCategory = Field(
+        default=TopicCategory.PROGRAMMING_LANGUAGE,
+        description="Conceptual topic category",
+    )
+    source: TopicProvenance = Field(
+        default=TopicProvenance.JD_DERIVED,
+        description="Provenance: jd_derived or interviewer_added",
+    )
+    context_technologies: List[str] = Field(
+        default_factory=list,
+        description="Original JD frameworks/dialects/tools grouped under this topic",
+    )
+    response_format: CandidateResponseFormat = Field(
+        default=CandidateResponseFormat.CODE,
+        description="Expected candidate response format",
+    )
+    editor_language: Optional[str] = Field(
+        default=None,
+        description="Optional editor syntax mode (None when topic is not tied to a single language)",
+    )
+    execution_capability: Optional[TopicExecutionCapability] = Field(
+        default=None,
+        description="Optional execution capability metadata; resolvable independently via runtime_registry",
+    )
+
+    @validator("id", pre=True)
+    def normalize_id(cls, v: str) -> str:
+        clean = runtime_registry.normalize_language_id(v)
+        if not clean:
+            raise ValueError("Topic id cannot be empty")
+        return clean
+
+    @validator("label", pre=True)
+    def clean_label(cls, v: str) -> str:
+        clean = str(v or "").strip()
+        if not clean:
+            raise ValueError("Topic label cannot be empty")
+        return clean
+
+    @validator("execution_capability", pre=True, always=True)
+    def resolve_authoritative_execution_capability(
+        cls,
+        _v: Any,
+        values: Dict[str, Any],
+    ) -> TopicExecutionCapability:
+        """
+        Always resolves execution_capability from runtime_registry on construction/deserialization.
+        Persisted or caller-supplied stale capability metadata can never override the registry.
+        """
+        topic_id = values.get("id")
+        category = values.get("category", TopicCategory.PROGRAMMING_LANGUAGE)
+        if topic_id and category == TopicCategory.PROGRAMMING_LANGUAGE:
+            cap = runtime_registry.get_capability(topic_id)
+            return TopicExecutionCapability(
+                runtime_supported=cap.runtime_supported,
+                execution_mode=cap.execution_mode,
+            )
+        return TopicExecutionCapability(
+            runtime_supported=False,
+            execution_mode=ExecutionMode.SUBMIT_ONLY,
+        )
+
+    def resolve_execution_capability(self) -> TopicExecutionCapability:
+        """Resolves execution capability independently via runtime_registry."""
+        if self.category == TopicCategory.PROGRAMMING_LANGUAGE:
+            cap = runtime_registry.get_capability(self.id)
+            return TopicExecutionCapability(
+                runtime_supported=cap.runtime_supported,
+                execution_mode=cap.execution_mode,
+            )
+        return TopicExecutionCapability(
+            runtime_supported=False,
+            execution_mode=ExecutionMode.SUBMIT_ONLY,
+        )
 
 
 class TechnicalCodingConfig(BaseModel):
@@ -57,6 +173,14 @@ class TechnicalCodingConfig(BaseModel):
     topics: Optional[List[str]] = Field(
         default=None,
         description="Optional preferred topics/skills (e.g., Arrays, Dynamic Programming)"
+    )
+    jd_topics: Optional[List[str]] = Field(
+        default=None,
+        description="Immutable list of canonical JD-derived topic IDs"
+    )
+    topic_details: Optional[List[TopicDescriptor]] = Field(
+        default=None,
+        description="Structured topic descriptors with provenance and context metadata"
     )
     original_technologies: Optional[List[str]] = Field(
         default=None,
@@ -113,15 +237,25 @@ class TechnicalCodingConfig(BaseModel):
             if q_langs or is_jd_derived:
                 return []
             raise ValueError("At least one programming language must be selected")
-        allowed = {l.value for l in ProgrammingLanguage}
         cleaned: List[str] = []
         for lang in v:
-            c = (lang or "").lower().strip()
-            if c not in allowed:
-                raise ValueError(f"Unsupported language '{lang}'. Supported: {sorted(allowed)}")
+            c = runtime_registry.validate_programming_language(lang)
             if c not in cleaned:
                 cleaned.append(c)
         return cleaned
+
+    @validator("jd_topics", pre=True)
+    def normalize_jd_topics(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, list):
+            cleaned: List[str] = []
+            for item in v:
+                c = runtime_registry.normalize_language_id(str(item))
+                if c and c not in cleaned:
+                    cleaned.append(c)
+            return cleaned
+        return v
 
     @validator("topics", pre=True)
     def normalize_topics(cls, v):
@@ -218,6 +352,10 @@ class CandidateQuestionResponse(BaseModel):
     is_submitted: bool = False
     submitted_at: Optional[str] = None
     submission_status: Optional[str] = None
+    response_format: Optional[str] = None
+    execution_mode: Optional[str] = None
+    runtime_supported: Optional[bool] = None
+    editor_language: Optional[str] = None
 
 
 class CandidateTokenValidationResponse(BaseModel):
@@ -228,11 +366,26 @@ class CandidateTokenValidationResponse(BaseModel):
     candidate_name: Optional[str] = None
     languages: Optional[List[str]] = None
     query_languages: Optional[List[str]] = None
+    runtime_languages: Optional[List[str]] = None
+    topic_details: Optional[List[TopicDescriptor]] = None
     duration_minutes: Optional[int] = None
     started_at: Optional[str] = None
     expires_at: Optional[str] = None
     question: Optional[CandidateQuestionResponse] = None
     detail: Optional[str] = None
+
+
+class AddTechnicalCodingTopicRequest(BaseModel):
+    """Interviewer request to add a custom coding or technical topic to the session."""
+    topic: str = Field(..., min_length=1, max_length=80, description="Topic name (e.g., Go, Elixir, DSA, System Design)")
+    category: Optional[TopicCategory] = Field(default=None, description="Optional explicit topic category")
+    response_format: Optional[CandidateResponseFormat] = Field(default=None, description="Optional candidate response format")
+
+
+class AddTechnicalCodingTopicResponse(BaseModel):
+    """Response after adding a custom topic to a Technical Coding Session."""
+    topic: TopicDescriptor
+    configuration: TechnicalCodingConfig
 
 
 # ==============================================================================
@@ -385,10 +538,13 @@ class CandidateSubmissionRequest(BaseModel):
 
     @validator("language")
     def validate_language(cls, v: str) -> str:
-        clean = (v or "").lower().strip()
-        allowed = {lang.value for lang in ProgrammingLanguage} | {q.value for q in QueryLanguage}
-        if clean not in allowed:
-            raise ValueError(f"Unsupported programming language '{v}'. Allowed: {sorted(allowed)}")
+        clean = runtime_registry.normalize_language_id(v)
+        if not clean:
+            raise ValueError("Submission language or topic identifier cannot be empty")
+        if runtime_registry.is_disallowed_submission_identifier(v):
+            raise ValueError(
+                f"'{v}' is not a valid programming language, query language, or conceptual topic target."
+            )
         return clean
 
     @validator("source_code")

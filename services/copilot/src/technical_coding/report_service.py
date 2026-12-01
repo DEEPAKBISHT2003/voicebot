@@ -5,6 +5,7 @@ from loguru import logger
 
 from services.copilot.src.technical_coding.constants import (
     TechnicalSessionStatus,
+    QuestionStatus,
     SubmissionStatus,
     EvaluationStatus,
     DEFAULT_RUBRIC_WEIGHTS,
@@ -389,6 +390,19 @@ class TechnicalCodingReportService:
                 qid = questions[0].id
             subs_by_question.setdefault(qid, []).append(s)
 
+        # Include only questions published by the interviewer that also have candidate submissions
+        published_statuses = {
+            QuestionStatus.PUBLISHED.value,
+            QuestionStatus.SUPERSEDED.value,
+            QuestionStatus.COMPLETED.value,
+        }
+        reportable_questions = [
+            q
+            for q in questions
+            if (getattr(q, "published_at", None) is not None or q.status in published_statuses)
+            and bool(subs_by_question.get(q.id))
+        ]
+
         # Build independent per-question reports
         question_reports = [
             cls._build_question_assessment(
@@ -396,7 +410,7 @@ class TechnicalCodingReportService:
                 q_submissions=subs_by_question.get(q.id, []),
                 eval_map=eval_map,
             )
-            for q in questions
+            for q in reportable_questions
         ]
 
         # Mirror Question 1's report only for legacy top-level fields (never aggregate across questions)
@@ -442,7 +456,7 @@ class TechnicalCodingReportService:
                 "programming_language": q.programming_language,
                 "status": q.status,
             }
-            for q in questions
+            for q in reportable_questions
         ]
 
         # Aggregate coding round score: equal-weight average of completed question scores

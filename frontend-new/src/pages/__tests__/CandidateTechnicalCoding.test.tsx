@@ -2436,8 +2436,8 @@ describe('CandidateTechnicalCoding Component', () => {
         question_number: 1,
         title: 'Unsupported Lang Problem',
         description: 'Unsupported.',
-        supported_languages: ['ruby'],
-        programming_language: 'ruby',
+        supported_languages: [],
+        programming_language: '',
       },
     });
 
@@ -2964,5 +2964,84 @@ describe('CandidateTechnicalCoding Component', () => {
     } finally {
       globalThis.WebSocket = OriginalWebSocket;
     }
+  });
+
+  it('Phase 8B.4: renders Submit-only mode for unlisted programming languages like Elixir without Run button', async () => {
+    window.location.hash = '#token=elixir-token-123';
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-8b4',
+      languages: ['elixir'],
+      query_languages: [],
+      runtime_languages: ['python', 'javascript', 'java', 'csharp', 'typescript'],
+      question: {
+        id: 'q-elixir-1',
+        question_number: 1,
+        title: 'Elixir Supervision Tree',
+        description: 'Implement a GenServer worker.',
+        difficulty: 'medium',
+        topic: 'elixir',
+        programming_language: 'elixir',
+        supported_languages: ['elixir'],
+        response_format: 'code',
+        execution_mode: 'submit_only',
+        runtime_supported: false,
+        editor_language: 'elixir',
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=elixir-token-123']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText(/Elixir Supervision Tree/i)).toBeInTheDocument());
+    expect(screen.getByTestId('lang-select-elixir')).toBeInTheDocument();
+    expect(screen.getByTestId('submit-only-mode-badge')).toHaveTextContent(/Submit-Only/i);
+    expect(screen.queryByTestId('run-code-btn')).toBeNull();
+    expect(screen.queryByTestId('tab-console-stdin')).toBeNull();
+    expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('monaco-editor-mock')).toHaveAttribute('data-language', 'elixir');
+  });
+
+  it('Phase 8B.4: renders structured design response textarea for System Design questions', async () => {
+    window.location.hash = '#token=sysdesign-token-123';
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-8b4-sys',
+      languages: ['python'],
+      query_languages: [],
+      runtime_languages: ['python', 'javascript', 'java', 'csharp', 'typescript'],
+      question: {
+        id: 'q-sys-1',
+        question_number: 1,
+        title: 'Design a Distributed Rate Limiter',
+        description: 'Design a scalable rate limiter across multiple regions.',
+        difficulty: 'medium',
+        topic: 'system_design',
+        programming_language: 'system_design',
+        supported_languages: ['system_design'],
+        response_format: 'text_or_code',
+        execution_mode: 'submit_only',
+        runtime_supported: false,
+        editor_language: null,
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=sysdesign-token-123']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText(/Design a Distributed Rate Limiter/i)).toBeInTheDocument());
+    expect(screen.getByTestId('design-response-textarea')).toBeInTheDocument();
+    expect(screen.queryByTestId('monaco-editor-mock')).toBeNull();
+    expect(screen.queryByTestId('run-code-btn')).toBeNull();
+    expect(screen.getByTestId('submit-only-mode-badge')).toHaveTextContent(/Design \/ Conceptual/i);
+    expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
   });
 });

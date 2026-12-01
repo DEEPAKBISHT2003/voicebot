@@ -28,6 +28,7 @@ from services.copilot.src.technical_coding.schemas import (
 )
 from services.copilot.src.technical_coding.ws_manager import technical_ws_manager
 from services.copilot.src.technical_coding.rate_limiter import candidate_submission_rate_limiter
+from services.copilot.src.technical_coding.runtime_registry import runtime_registry
 
 
 
@@ -267,7 +268,7 @@ class TechnicalSubmissionService:
             tech_sess_obj = None
         sess_cfg = tech_sess_obj.configuration if tech_sess_obj else None
         allowed_langs = TechnicalQuestionService.resolve_allowed_languages_for_question(question, sess_cfg)
-        clean_sub_lang = (programming_language or "").lower().strip()
+        clean_sub_lang = runtime_registry.normalize_language_id(programming_language)
         if not allowed_langs or clean_sub_lang not in allowed_langs:
             allowed_str = ", ".join(allowed_langs) if allowed_langs else "none"
             raise ValueError(
@@ -599,7 +600,12 @@ class TechnicalSubmissionService:
         is_replay = False
         clean_key = idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None
         contract = (execution_contract or ExecutionContract.FUNCTION.value).strip().lower()
-        clean_lang = language.strip().lower()
+        clean_lang = runtime_registry.normalize_language_id(language)
+        if not clean_lang or runtime_registry.is_disallowed_submission_identifier(language):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid or unsupported submission language '{language}'.",
+            )
 
         payload_hash = cls.compute_payload_hash(
             question_id=q_uuid,
@@ -690,9 +696,11 @@ class TechnicalSubmissionService:
             if is_replay and submission.status == SubmissionStatus.GRADED.value:
                 return cls.serialize_candidate_response(submission)
 
-            # 8. Execute deterministic grading (bypassed for Submit-only query languages SQL/XQuery)
-            is_query_language = clean_lang in {q.value for q in QueryLanguage}
-            if is_query_language:
+            # 8. Execute deterministic grading ONLY for languages with an integrated runtime.
+            # Submit-only programming languages (e.g. C++, Go, Rust, Scala) and query languages
+            # (SQL/XQuery) bypass Piston grading and route directly to qualitative LLM evaluation.
+            requires_runtime_grading = runtime_registry.is_runtime_supported(clean_lang)
+            if not requires_runtime_grading:
                 await cls.update_submission_grading_results(
                     submission_id=submission.id,
                     status=SubmissionStatus.GRADED.value,

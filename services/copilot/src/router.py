@@ -73,6 +73,8 @@ from services.copilot.src.technical_coding.schemas import (
     EvaluationTriggerRequest,
     SessionEvaluationSummaryResponse,
     SubmissionEvaluationSummaryItem,
+    AddTechnicalCodingTopicRequest,
+    AddTechnicalCodingTopicResponse,
 )
 
 class StartCopilotRequest(BaseModel):
@@ -116,7 +118,7 @@ async def start_copilot(
         elif req.technical_coding is not None:
             is_tech_enabled = bool(req.technical_coding.enabled)
 
-        tech_config = TechnicalSessionService.build_jd_derived_config(req.jd) if is_tech_enabled else None
+        tech_config = await TechnicalSessionService.build_jd_derived_config_async(req.jd) if is_tech_enabled else None
 
         session_id = await repo.create_session(
             jd=req.jd,
@@ -1310,6 +1312,46 @@ async def get_technical_coding_session(
             "completed_at": tech_session.completed_at.isoformat() if tech_session.completed_at else None,
         }
     }
+
+
+@router.post("/{session_id}/technical-coding/topics", response_model=AddTechnicalCodingTopicResponse)
+async def add_technical_coding_topic(
+    session_id: str,
+    req: AddTechnicalCodingTopicRequest,
+    current_user=Depends(get_current_user),
+):
+    """
+    Allows the session interviewer/owner to add a custom coding or technical topic
+    without modifying the JD-derived topic snapshot.
+    """
+    import uuid as _uuid
+    try:
+        sid_uuid = _uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+
+    parent = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
+    if not parent:
+        raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
+
+    _check_copilot_session_ownership(parent, current_user, action="manage")
+
+    if not parent.technical_coding_enabled:
+        raise HTTPException(
+            status_code=400,
+            detail="Technical coding round is not enabled for this interview session",
+        )
+
+    descriptor, updated_cfg = await TechnicalSessionService.add_interviewer_topic(
+        copilot_session_id=sid_uuid,
+        raw_topic=req.topic,
+        category=req.category,
+        response_format=req.response_format,
+    )
+    return AddTechnicalCodingTopicResponse(
+        topic=descriptor,
+        configuration=updated_cfg,
+    )
 
 
 @router.post("/{session_id}/technical-coding/access-link", response_model=CandidateLinkResponse)

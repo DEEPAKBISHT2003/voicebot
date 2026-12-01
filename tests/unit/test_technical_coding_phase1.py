@@ -82,9 +82,9 @@ def test_03_technical_coding_config_validation_rejections():
     with pytest.raises(ValidationError):
         TechnicalCodingConfig(languages=[])
 
-    # Unsupported language
+    # Blank language entry
     with pytest.raises(ValidationError):
-        TechnicalCodingConfig(languages=["ruby"])
+        TechnicalCodingConfig(languages=["   "])
 
     # Duration too short (< 5 min)
     with pytest.raises(ValidationError):

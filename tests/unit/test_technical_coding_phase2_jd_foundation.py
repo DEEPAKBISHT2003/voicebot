@@ -194,10 +194,10 @@ def test_jd_analyzer_extracts_and_normalizes_coding_skills_and_excludes_infra():
     assert "csharp" in result.coding_topics
     assert "typescript" in result.coding_topics
     assert "sql" in result.coding_topics
-    assert "xquery" in result.coding_topics
+    assert "xquery" not in result.coding_topics
 
-    assert "sql" in result.query_languages
-    assert "xquery" in result.query_languages
+    assert result.query_languages == ["sql"]
+    assert "xquery" in {t.lower() for t in result.original_technologies}
 
     # Non-coding infra/soft skills are separated out and not in coding_topics
     assert "aws" in result.non_coding_skills
@@ -589,8 +589,9 @@ def test_phase22_xquery_only_jd_produces_empty_languages_and_xquery_query_langua
         "XML Developer with 4 years of XQuery experience."
     )
     assert cfg.languages == []
-    assert cfg.query_languages == ["xquery"]
-    assert cfg.topics == ["xquery"]
+    assert cfg.query_languages == ["sql"]
+    assert cfg.topics == ["sql"]
+    assert "xquery" in {t.lower() for t in (cfg.original_technologies or [])}
 
 
 def test_phase22_sql_xquery_prompts_exclude_python_and_javascript():

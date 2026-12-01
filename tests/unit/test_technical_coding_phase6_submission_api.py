@@ -350,12 +350,12 @@ class TestPhase6B3SubmissionAPI:
         run_async(_test())
 
     def test_09_unsupported_language_rejected(self):
-        """Unsupported language rejected by Pydantic schema validation."""
+        """Non-language / infrastructure identifiers rejected by Pydantic schema validation."""
         with pytest.raises(Exception):
             CandidateSubmissionRequest(
                 token="valid-token-candidate-xyz",
-                language="ruby",
-                source_code="puts 1",
+                language="docker",
+                source_code="FROM python:3.11",
             )
 
     def test_10_source_code_size_limit_and_empty_code_rejected(self):

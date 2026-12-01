@@ -40,7 +40,9 @@ import {
   updateTechnicalQuestion,
   recommendNextTechnicalQuestion,
   controlTechnicalCodingRound,
+  addTechnicalCodingTopic,
   type TechnicalCodingConfig,
+  type TopicDescriptor,
   type InterviewerQuestion,
   type QuestionUpdatePayload,
   type QuestionRecommendation,
@@ -63,6 +65,10 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   const [techConfig, setTechConfig] = useState<TechnicalCodingConfig | null>(null);
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
   const [isControllingRound, setIsControllingRound] = useState<boolean>(false);
+  const [newTopicName, setNewTopicName] = useState<string>('');
+  const [newTopicCategory, setNewTopicCategory] = useState<string>('');
+  const [isAddingTopic, setIsAddingTopic] = useState<boolean>(false);
+  const [addTopicError, setAddTopicError] = useState<string | null>(null);
 
   // Candidate Temporary Access Link State
   const [candidateLink, setCandidateLink] = useState<string | null>(null);
@@ -205,6 +211,33 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
     setSelectedTopics((prev) =>
       prev.includes(topic) ? prev.filter((t) => t !== topic) : [...prev, topic]
     );
+  };
+
+  const handleAddTopic = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = newTopicName.trim();
+    if (!trimmed || isAddingTopic || isGenerating) return;
+
+    setIsAddingTopic(true);
+    setAddTopicError(null);
+    try {
+      const payload: { topic: string; category?: string } = { topic: trimmed };
+      if (newTopicCategory) {
+        payload.category = newTopicCategory;
+      }
+      const res = await addTechnicalCodingTopic(sessionId, payload);
+      setTechConfig(res.configuration);
+      setNewTopicName('');
+      setNewTopicCategory('');
+      pendingGenerationSnapshotRef.current = null;
+      generationIdempotencyKeyRef.current = null;
+      setSelectedTopics((prev) => (prev.includes(res.topic.id) ? prev : [...prev, res.topic.id]));
+      flashSuccess(`Added custom topic "${res.topic.label}".`);
+    } catch (err: any) {
+      setAddTopicError(err?.response?.data?.detail || err?.message || 'Failed to add topic');
+    } finally {
+      setIsAddingTopic(false);
+    }
   };
 
   // Round Control Handlers
@@ -590,14 +623,14 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
           )}
         </div>
 
-        {/* JD-Derived Topic Selection */}
+        {/* JD-Derived & Custom Topic Selection */}
         <div
           data-testid="jd-topic-selection-panel"
-          className="bg-white border border-indigo-100 rounded-xl p-3 space-y-2"
+          className="bg-white border border-indigo-100 rounded-xl p-3 space-y-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-gray-900">JD-Derived Topics</span>
+              <span className="text-xs font-bold text-gray-900">Coding Topics</span>
               {techConfig?.difficulty && (
                 <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
                   Difficulty: {techConfig.difficulty.replace('_', ' ')}
@@ -609,45 +642,128 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
             </span>
           </div>
 
-          {techConfig?.topics && techConfig.topics.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {techConfig.topics.map((topic) => {
-                const isQuery = (techConfig.query_languages || []).includes(topic);
-                const checked = selectedTopics.includes(topic);
-                return (
-                  <label
-                    key={topic}
-                    className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
-                      checked
-                        ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-semibold'
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                    } ${isGenerating ? 'opacity-60 cursor-not-allowed' : ''}`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={isGenerating}
-                      onChange={() => handleToggleTopic(topic)}
-                      data-testid={`topic-checkbox-${topic}`}
-                      className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span>{topic}</span>
-                    <span
-                      className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${
-                        isQuery
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-emerald-100 text-emerald-800'
-                      }`}
+          {(() => {
+            const topicDescriptors: TopicDescriptor[] =
+              techConfig?.topic_details && techConfig.topic_details.length > 0
+                ? techConfig.topic_details
+                : (techConfig?.topics || []).map((t) => {
+                    const isQ = (techConfig?.query_languages || []).includes(t);
+                    return {
+                      id: t,
+                      label: t,
+                      category: isQ ? 'query_generalized' : 'programming_language',
+                      source: 'jd_derived',
+                      response_format: isQ ? 'query' : 'code',
+                    };
+                  });
+
+            return topicDescriptors.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {topicDescriptors.map((td) => {
+                  const isQuery = td.category === 'query_generalized' || (techConfig?.query_languages || []).includes(td.id);
+                  const isDesignOrDomain =
+                    td.category === 'system_api_design' || td.category === 'data_coding_domain';
+                  const isCustom = td.source === 'interviewer_added';
+                  const isSubmitOnly =
+                    td.execution_capability?.execution_mode === 'submit_only' || isQuery || isDesignOrDomain;
+                  const checked = selectedTopics.includes(td.id);
+                  return (
+                    <label
+                      key={td.id}
+                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-semibold'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      } ${isGenerating ? 'opacity-60 cursor-not-allowed' : ''}`}
                     >
-                      {isQuery ? 'Query' : 'Coding'}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="text-xs text-slate-500">
-              No JD-derived coding topics loaded yet.
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={isGenerating}
+                        onChange={() => handleToggleTopic(td.id)}
+                        data-testid={`topic-checkbox-${td.id}`}
+                        className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>{td.label || td.id}</span>
+                      <span
+                        data-testid={`topic-source-${td.id}`}
+                        className={`px-1.5 py-0.5 text-[9px] font-bold uppercase rounded ${
+                          isCustom
+                            ? 'bg-purple-100 text-purple-800'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {isCustom ? 'Custom' : 'JD'}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${
+                          isQuery
+                            ? 'bg-amber-100 text-amber-800'
+                            : isDesignOrDomain
+                              ? 'bg-sky-100 text-sky-800'
+                              : isSubmitOnly
+                                ? 'bg-slate-100 text-slate-700'
+                                : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {isQuery
+                          ? 'Query'
+                          : isDesignOrDomain
+                            ? 'Design'
+                            : isSubmitOnly
+                              ? 'Submit Only'
+                              : 'Coding'}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                No JD-derived coding topics loaded yet. Add a custom topic below to begin.
+              </p>
+            );
+          })()}
+
+          {/* Add Custom Topic Form */}
+          <form onSubmit={handleAddTopic} className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={newTopicName}
+              onChange={(e) => {
+                setNewTopicName(e.target.value);
+                if (addTopicError) setAddTopicError(null);
+              }}
+              placeholder="Add topic (e.g. Go, Elixir, DSA, System Design)..."
+              disabled={isAddingTopic || isGenerating || roundStatus === 'COMPLETED' || roundStatus === 'EXPIRED' || roundStatus === 'FAILED'}
+              data-testid="add-topic-input"
+              className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-50"
+            />
+            <select
+              value={newTopicCategory}
+              onChange={(e) => setNewTopicCategory(e.target.value)}
+              disabled={isAddingTopic || isGenerating || roundStatus === 'COMPLETED' || roundStatus === 'EXPIRED' || roundStatus === 'FAILED'}
+              data-testid="add-topic-category-select"
+              className="px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-50"
+            >
+              <option value="">Auto-detect</option>
+              <option value="programming_language">Language</option>
+              <option value="algorithm_data_structure">DSA / Algorithms</option>
+              <option value="system_api_design">System / API Design</option>
+              <option value="data_coding_domain">Technical Domain</option>
+            </select>
+            <button
+              type="submit"
+              disabled={!newTopicName.trim() || isAddingTopic || isGenerating || roundStatus === 'COMPLETED' || roundStatus === 'EXPIRED' || roundStatus === 'FAILED'}
+              data-testid="add-topic-btn"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isAddingTopic ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <span>+ Add Topic</span>}
+            </button>
+          </form>
+          {addTopicError && (
+            <p data-testid="add-topic-error" className="text-[11px] text-red-600 font-medium">
+              {addTopicError}
             </p>
           )}
         </div>

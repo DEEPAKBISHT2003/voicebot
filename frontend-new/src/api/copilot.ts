@@ -3,6 +3,39 @@ import copilotApi from './copilot-axios';
 import type { TranscriptEntry } from '../types';
 import type { CopilotFinalReport } from '../types/copilot-report';
 
+export interface TopicExecutionCapability {
+  runtime_supported: boolean;
+  execution_mode: 'run_and_submit' | 'submit_only' | string;
+}
+
+export interface TopicDescriptor {
+  id: string;
+  label: string;
+  category:
+    | 'programming_language'
+    | 'query_generalized'
+    | 'data_coding_domain'
+    | 'algorithm_data_structure'
+    | 'system_api_design'
+    | string;
+  source: 'jd_derived' | 'interviewer_added' | string;
+  context_technologies?: string[];
+  response_format?: 'code' | 'query' | 'text_or_code' | string;
+  editor_language?: string | null;
+  execution_capability?: TopicExecutionCapability | null;
+}
+
+export interface AddTechnicalCodingTopicRequest {
+  topic: string;
+  category?: TopicDescriptor['category'];
+  response_format?: TopicDescriptor['response_format'];
+}
+
+export interface AddTechnicalCodingTopicResponse {
+  topic: TopicDescriptor;
+  configuration: TechnicalCodingConfig;
+}
+
 export interface TechnicalCodingConfig {
   enabled: boolean;
   query_languages?: string[] | null;
@@ -10,6 +43,8 @@ export interface TechnicalCodingConfig {
   difficulty?: 'easy' | 'medium' | 'moderately_difficult' | 'hard' | string;
   number_of_questions?: number;
   topics?: string[] | null;
+  jd_topics?: string[] | null;
+  topic_details?: TopicDescriptor[] | null;
   original_technologies?: string[] | null;
   non_coding_skills?: string[] | null;
   jd_experience_years?: number | null;
@@ -149,6 +184,10 @@ export interface CandidateQuestion {
   is_submitted?: boolean;
   submitted_at?: string | null;
   submission_status?: string | null;
+  response_format?: 'code' | 'query' | 'text_or_code' | string | null;
+  execution_mode?: 'run_and_submit' | 'submit_only' | string | null;
+  runtime_supported?: boolean | null;
+  editor_language?: string | null;
 }
 
 export interface CandidateValidationResponse {
@@ -158,12 +197,25 @@ export interface CandidateValidationResponse {
   candidate_name?: string;
   languages?: string[];
   query_languages?: string[];
+  runtime_languages?: string[];
+  topic_details?: TopicDescriptor[];
   duration_minutes?: number;
   started_at?: string | null;
   expires_at?: string | null;
   question?: CandidateQuestion | null;
   detail?: string | null;
 }
+
+export const addTechnicalCodingTopic = async (
+  sessionId: string,
+  payload: AddTechnicalCodingTopicRequest
+): Promise<AddTechnicalCodingTopicResponse> => {
+  const res = await copilotApi.post<AddTechnicalCodingTopicResponse>(
+    `/copilot/${sessionId}/technical-coding/topics`,
+    payload
+  );
+  return res.data;
+};
 
 export const generateCandidateLink = async (
   sessionId: string,

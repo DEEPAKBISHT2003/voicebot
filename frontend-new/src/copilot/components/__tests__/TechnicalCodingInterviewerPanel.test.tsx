@@ -18,6 +18,7 @@ vi.mock('../../../api/copilot', () => ({
   updateTechnicalQuestion: vi.fn(),
   recommendNextTechnicalQuestion: vi.fn(),
   controlTechnicalCodingRound: vi.fn(),
+  addTechnicalCodingTopic: vi.fn(),
 }));
 
 const mockQuestions: copilotApi.InterviewerQuestion[] = [
@@ -374,6 +375,86 @@ describe('TechnicalCodingInterviewerPanel Component', () => {
     await waitFor(() => {
       expect(copilotApi.revokeCandidateLink).toHaveBeenCalledWith('sess-123');
       expect(screen.getByTestId('interviewer-link-status-badge')).toHaveTextContent('REVOKED');
+    });
+  });
+
+  it('allows interviewer to add custom topic with Custom badge while preserving JD topics', async () => {
+    vi.mocked(copilotApi.getTechnicalCodingSession).mockResolvedValue({
+      session_id: 'sess-123',
+      technical_coding_enabled: true,
+      status: 'IN_PROGRESS',
+      session: {
+        id: 'tech-1',
+        copilot_session_id: 'sess-123',
+        status: 'IN_PROGRESS',
+        configuration: {
+          enabled: true,
+          jd_derived: true,
+          topics: ['python'],
+          jd_topics: ['python'],
+          languages: ['python'],
+          query_languages: [],
+          topic_details: [
+            {
+              id: 'python',
+              label: 'Python',
+              category: 'programming_language',
+              source: 'jd_derived',
+              execution_capability: { runtime_supported: true, execution_mode: 'run_and_submit' },
+            },
+          ],
+        },
+      },
+    });
+    vi.mocked(copilotApi.addTechnicalCodingTopic).mockResolvedValue({
+      topic: {
+        id: 'system_design',
+        label: 'System Design',
+        category: 'system_api_design',
+        source: 'interviewer_added',
+        response_format: 'text_or_code',
+        editor_language: null,
+        execution_capability: { runtime_supported: false, execution_mode: 'submit_only' },
+      },
+      configuration: {
+        enabled: true,
+        jd_derived: true,
+        topics: ['python', 'system_design'],
+        jd_topics: ['python'],
+        languages: ['python'],
+        query_languages: [],
+        topic_details: [
+          {
+            id: 'python',
+            label: 'Python',
+            category: 'programming_language',
+            source: 'jd_derived',
+            execution_capability: { runtime_supported: true, execution_mode: 'run_and_submit' },
+          },
+          {
+            id: 'system_design',
+            label: 'System Design',
+            category: 'system_api_design',
+            source: 'interviewer_added',
+            response_format: 'text_or_code',
+            editor_language: null,
+            execution_capability: { runtime_supported: false, execution_mode: 'submit_only' },
+          },
+        ],
+      },
+    });
+
+    render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+    await waitFor(() => expect(screen.getByTestId('topic-source-python')).toHaveTextContent('JD'));
+
+    fireEvent.change(screen.getByTestId('add-topic-input'), { target: { value: 'System Design' } });
+    fireEvent.click(screen.getByTestId('add-topic-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.addTechnicalCodingTopic).toHaveBeenCalledWith('sess-123', { topic: 'System Design' });
+      expect(screen.getByTestId('topic-source-system_design')).toHaveTextContent('Custom');
+      expect(screen.getByTestId('topic-checkbox-system_design')).toBeChecked();
+      expect(screen.getByTestId('topic-source-python')).toHaveTextContent('JD');
     });
   });
 });

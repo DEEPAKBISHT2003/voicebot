@@ -28,6 +28,7 @@ from services.copilot.src.technical_coding.constants import (
     STALE_GENERATION_BATCH_SECONDS,
     LEASE_RENEWAL_INTERVAL_SECONDS,
 )
+from services.copilot.src.technical_coding.runtime_registry import runtime_registry
 from services.copilot.src.technical_coding.session_service import TechnicalSessionService
 from services.copilot.src.technical_coding.schemas import (
     QuestionGenerationRequest,
@@ -87,48 +88,66 @@ class TechnicalQuestionService:
     ) -> List[str]:
         """
         Determines the canonical allowed language(s) for a question.
-        When a question is assigned to a specific language topic (e.g. 'java', 'python', 'sql'),
-        that single language is strictly enforced regardless of default supported_languages.
+        When a question is assigned to a specific language topic (e.g. 'java', 'python', 'cpp', 'go', 'sql'),
+        that single language is strictly enforced regardless of integrated runtime availability.
         """
-        known_langs = {l.value for l in ProgrammingLanguage} | {"sql", "xquery"}
-        topic_clean = (getattr(q, "topic", None) or "").strip().lower()
-        if topic_clean in known_langs:
-            return [topic_clean]
-
-        raw_data = getattr(q, "question_data", None) or {}
-        if not isinstance(raw_data, dict):
-            raw_data = {}
-
-        candidates: List[str] = []
-        raw_supported = raw_data.get("supported_languages")
-        if isinstance(raw_supported, list):
-            candidates.extend(str(l).strip().lower() for l in raw_supported if str(l).strip())
-        elif getattr(q, "programming_language", None):
-            candidates.extend(
-                p.strip().lower()
-                for p in str(q.programming_language).split(",")
-                if p.strip()
-            )
-
-        cleaned = list(dict.fromkeys(c for c in candidates if c in known_langs))
+        sess_allowed = set()
         if session_config and isinstance(session_config, dict):
             sess_allowed = {
-                str(l).strip().lower()
+                runtime_registry.normalize_language_id(str(l))
                 for l in [
                     *(session_config.get("languages") or []),
                     *(session_config.get("query_languages") or []),
                 ]
                 if str(l).strip()
             }
-            if sess_allowed:
-                intersected = [c for c in cleaned if c in sess_allowed]
-                if intersected:
-                    return intersected
-                return list(dict.fromkeys(
-                    str(l).strip().lower()
-                    for l in (session_config.get("languages") or session_config.get("query_languages") or [])
-                    if str(l).strip()
-                ))
+
+        def _is_valid_language_id(val: str) -> bool:
+            if not val:
+                return False
+            return runtime_registry.is_known_language_id(val) or val in sess_allowed
+
+        topic_clean = runtime_registry.normalize_language_id(getattr(q, "topic", None))
+        raw_data = getattr(q, "question_data", None) or {}
+        if not isinstance(raw_data, dict):
+            raw_data = {}
+
+        if raw_data.get("response_format") == "text_or_code" and not raw_data.get("editor_language"):
+            raw_supported = raw_data.get("supported_languages")
+            if isinstance(raw_supported, list) and raw_supported:
+                return [str(raw_supported[0]).strip().lower()]
+            if topic_clean:
+                return [topic_clean]
+            return ["text"]
+
+        if _is_valid_language_id(topic_clean):
+            return [topic_clean]
+
+        candidates: List[str] = []
+        raw_supported = raw_data.get("supported_languages")
+        if isinstance(raw_supported, list):
+            candidates.extend(
+                runtime_registry.normalize_language_id(str(l))
+                for l in raw_supported
+                if str(l).strip()
+            )
+        elif getattr(q, "programming_language", None):
+            candidates.extend(
+                runtime_registry.normalize_language_id(p)
+                for p in str(q.programming_language).split(",")
+                if p.strip()
+            )
+
+        cleaned = list(dict.fromkeys(c for c in candidates if _is_valid_language_id(c)))
+        if sess_allowed:
+            intersected = [c for c in cleaned if c in sess_allowed]
+            if intersected:
+                return intersected
+            return list(dict.fromkeys(
+                runtime_registry.normalize_language_id(str(l))
+                for l in (session_config.get("languages") or session_config.get("query_languages") or [])
+                if str(l).strip()
+            ))
 
         return cleaned
 
@@ -177,6 +196,34 @@ class TechnicalQuestionService:
             clean_starter = {}
 
         allowed_langs = TechnicalQuestionService.resolve_allowed_languages_for_question(q, session_config=session_config)
+        primary_lang = allowed_langs[0] if len(allowed_langs) == 1 else (str(q.programming_language) if q.programming_language else None)
+
+        topic_clean = runtime_registry.normalize_language_id(getattr(q, "topic", None))
+        topic_detail = None
+        if session_config and isinstance(session_config, dict):
+            for td in (session_config.get("topic_details") or []):
+                if isinstance(td, dict) and runtime_registry.normalize_language_id(td.get("id")) == topic_clean:
+                    topic_detail = td
+                    break
+
+        resp_format = raw_data.get("response_format") or (topic_detail or {}).get("response_format")
+        if not resp_format:
+            if primary_lang and runtime_registry.is_query_language(primary_lang):
+                resp_format = "query"
+            else:
+                resp_format = "code"
+
+        ed_lang = raw_data.get("editor_language")
+        if ed_lang is None and topic_detail is not None:
+            ed_lang = topic_detail.get("editor_language")
+        if ed_lang is None and resp_format != "text_or_code" and primary_lang:
+            ed_lang = runtime_registry.get_capability(primary_lang).editor_language or primary_lang
+
+        rt_supported = raw_data.get("runtime_supported")
+        if rt_supported is None:
+            rt_supported = bool(primary_lang and runtime_registry.is_runtime_supported(primary_lang) and resp_format == "code")
+
+        exec_mode = raw_data.get("execution_mode") or ("run_and_submit" if rt_supported else "submit_only")
 
         return {
             "id": str(q.id),
@@ -192,8 +239,12 @@ class TechnicalQuestionService:
             "expected_input_format": str(raw_data["expected_input_format"]) if raw_data.get("expected_input_format") else None,
             "expected_output_format": str(raw_data["expected_output_format"]) if raw_data.get("expected_output_format") else None,
             "starter_code": clean_starter if clean_starter else None,
-            "programming_language": allowed_langs[0] if len(allowed_langs) == 1 else (str(q.programming_language) if q.programming_language else None),
+            "programming_language": primary_lang,
             "supported_languages": allowed_langs,
+            "response_format": str(resp_format) if resp_format else None,
+            "execution_mode": str(exec_mode) if exec_mode else None,
+            "runtime_supported": bool(rt_supported),
+            "editor_language": str(ed_lang) if ed_lang else None,
             "published_at": q.published_at.isoformat() if q.published_at else None,
             "is_submitted": bool(accepted_submission),
             "submitted_at": (
@@ -380,6 +431,8 @@ class TechnicalQuestionService:
         topic: str,
         difficulty: str,
         generated: List[AIGeneratedQuestion],
+        session_config: Optional[Dict[str, Any]] = None,
+        topic_detail: Optional[Dict[str, Any]] = None,
     ) -> List[TechnicalCodingQuestionModel]:
         async def _inner(conn=None) -> List[TechnicalCodingQuestionModel]:
             now = datetime.now(timezone.utc)
@@ -410,16 +463,69 @@ class TechnicalQuestionService:
             existing_titles_lower = {q.title.strip().lower() for q in existing_questions}
             next_num = (max((q.question_number for q in existing_questions), default=0)) + 1
 
-            known_langs = {l.value for l in ProgrammingLanguage} | {"sql", "xquery"}
-            topic_lower = (topic or "").strip().lower()
+            topic_norm = runtime_registry.normalize_language_id(topic)
+            sess_langs = {
+                runtime_registry.normalize_language_id(str(l))
+                for l in ((session_config or {}).get("languages") or [])
+                if str(l).strip()
+            }
+            td_category = (topic_detail or {}).get("category")
+            td_resp_fmt = (topic_detail or {}).get("response_format")
+            td_editor_lang = (topic_detail or {}).get("editor_language")
+
+            is_non_code_domain = (
+                td_category in ("system_api_design", "data_coding_domain")
+                or td_resp_fmt == "text_or_code"
+            )
+            is_algo_domain = td_category == "algorithm_data_structure"
+            is_lang_or_query = bool(topic_norm) and (
+                runtime_registry.is_known_language_id(topic_norm)
+                or topic_norm in sess_langs
+                or td_category == "programming_language"
+            )
+
             saved_for_topic: List[TechnicalCodingQuestionModel] = []
             for q_obj in generated:
                 unique_title = cls._deduplicate_title(q_obj.title, existing_titles_lower)
-                assigned_langs = [topic_lower] if topic_lower in known_langs else list(q_obj.supported_languages or [])
+                if is_non_code_domain:
+                    assigned_langs = [td_editor_lang] if td_editor_lang else [topic_norm or "text"]
+                    resp_fmt = td_resp_fmt or "text_or_code"
+                    ed_lang = td_editor_lang
+                    rt_supported = False
+                    exec_mode = "submit_only"
+                elif is_algo_domain:
+                    target_lang = td_editor_lang or (sorted(sess_langs)[0] if sess_langs else "python")
+                    assigned_langs = [target_lang]
+                    resp_fmt = td_resp_fmt or "code"
+                    ed_lang = target_lang
+                    rt_supported = runtime_registry.is_runtime_supported(target_lang)
+                    exec_mode = runtime_registry.get_execution_mode(target_lang).value
+                elif is_lang_or_query:
+                    assigned_langs = [topic_norm]
+                    resp_fmt = "query" if runtime_registry.is_query_language(topic_norm) else "code"
+                    ed_lang = td_editor_lang or runtime_registry.get_capability(topic_norm).editor_language or topic_norm
+                    rt_supported = runtime_registry.is_runtime_supported(topic_norm)
+                    exec_mode = runtime_registry.get_execution_mode(topic_norm).value
+                else:
+                    assigned_langs = [
+                        runtime_registry.normalize_language_id(l)
+                        for l in (q_obj.supported_languages or [])
+                        if str(l).strip()
+                    ]
+                    first_lang = assigned_langs[0] if assigned_langs else None
+                    resp_fmt = "query" if (first_lang and runtime_registry.is_query_language(first_lang)) else "code"
+                    ed_lang = first_lang
+                    rt_supported = bool(first_lang and runtime_registry.is_runtime_supported(first_lang))
+                    exec_mode = "run_and_submit" if rt_supported else "submit_only"
+
                 q_data = {
                     "input": q_obj.input,
                     "expected_output": q_obj.expected_output,
                     "supported_languages": assigned_langs,
+                    "response_format": resp_fmt,
+                    "editor_language": ed_lang,
+                    "runtime_supported": rt_supported,
+                    "execution_mode": exec_mode,
                     "input_format": q_obj.input_format,
                     "output_format": q_obj.output_format,
                     "constraints": q_obj.constraints,
@@ -550,15 +656,34 @@ class TechnicalQuestionService:
 
         config = tech_session.configuration or {}
         jd_topics = list(dict.fromkeys(
-            str(t).strip().lower() for t in (config.get("topics") or []) if str(t).strip()
+            runtime_registry.normalize_language_id(str(t))
+            for t in (config.get("topics") or [])
+            if str(t).strip()
         ))
         diff = config.get("difficulty") or CodingDifficulty.MEDIUM.value
-        query_langs = [str(l).strip().lower() for l in (config.get("query_languages") or []) if str(l).strip()]
-        exec_langs = [str(l).strip().lower() for l in (config.get("languages") or []) if str(l).strip()]
+        query_langs = [
+            runtime_registry.normalize_language_id(str(l))
+            for l in (config.get("query_languages") or [])
+            if str(l).strip()
+        ]
+        exec_langs = [
+            runtime_registry.normalize_language_id(str(l))
+            for l in (config.get("languages") or [])
+            if str(l).strip()
+        ]
         orig_techs = config.get("original_technologies") or []
+        topic_details_map = {
+            runtime_registry.normalize_language_id(td.get("id")): td
+            for td in (config.get("topic_details") or [])
+            if isinstance(td, dict) and td.get("id")
+        }
 
         if req and req.topics is not None:
-            raw_topics = [str(t).strip().lower() for t in req.topics if str(t).strip()]
+            raw_topics = [
+                runtime_registry.normalize_language_id(str(t))
+                for t in req.topics
+                if str(t).strip()
+            ]
             selected_topics = list(dict.fromkeys(raw_topics))
             if not selected_topics:
                 raise HTTPException(status_code=400, detail="At least one JD-derived topic must be selected.")
@@ -606,12 +731,34 @@ class TechnicalQuestionService:
             remaining_topics = [t for t in selected_topics if t not in completed_set]
 
             for topic in remaining_topics:
-                if topic in query_langs:
+                topic_detail = topic_details_map.get(topic) or {}
+                td_category = topic_detail.get("category")
+                td_resp_fmt = topic_detail.get("response_format")
+                td_editor_lang = topic_detail.get("editor_language")
+
+                if topic in query_langs or runtime_registry.is_query_language(topic):
                     topic_exec_langs: List[str] = []
                     topic_query_langs: List[str] = [topic]
+                    topic_exec_mode = "submit_only"
+                    topic_resp_hint = "query"
+                elif td_category in ("system_api_design", "data_coding_domain") or td_resp_fmt == "text_or_code":
+                    topic_exec_langs = []
+                    topic_query_langs = []
+                    topic_exec_mode = "submit_only"
+                    topic_resp_hint = "text_or_code"
+                elif td_category == "algorithm_data_structure":
+                    target_lang = td_editor_lang or (exec_langs[0] if exec_langs else "python")
+                    topic_exec_langs = [target_lang]
+                    topic_query_langs = []
+                    topic_exec_mode = runtime_registry.get_execution_mode(target_lang).value
+                    topic_resp_hint = td_resp_fmt or "code"
                 else:
                     topic_exec_langs = [topic] if topic in exec_langs else list(exec_langs)
                     topic_query_langs = []
+                    topic_exec_mode = runtime_registry.get_execution_mode(topic).value
+                    topic_resp_hint = td_resp_fmt or "code"
+
+                topic_context_techs = list(topic_detail.get("context_technologies") or []) or orig_techs
 
                 try:
                     generated = await ai_question_generator.generate_questions(
@@ -622,8 +769,10 @@ class TechnicalQuestionService:
                         languages=topic_exec_langs,
                         query_languages=topic_query_langs,
                         number_of_questions=DEFAULT_QUESTIONS_PER_TOPIC,
-                        original_technologies=orig_techs,
+                        original_technologies=topic_context_techs,
                         existing_titles=existing_titles,
+                        execution_mode=topic_exec_mode,
+                        response_format_hint=topic_resp_hint,
                     )
                 except Exception as gen_exc:
                     has_partial = bool(batch.completed_topics)
@@ -682,6 +831,8 @@ class TechnicalQuestionService:
                     topic=topic,
                     difficulty=diff,
                     generated=generated,
+                    session_config=config,
+                    topic_detail=topic_detail,
                 )
                 existing_titles.extend(q.title for q in persisted)
                 if topic not in (batch.completed_topics or []):

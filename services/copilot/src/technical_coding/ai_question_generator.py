@@ -113,6 +113,8 @@ Do not include any prose, explanations, or markdown code blocks outside of the J
         original_technologies: Optional[List[str]] = None,
         query_languages: Optional[List[str]] = None,
         existing_titles: Optional[List[str]] = None,
+        execution_mode: Optional[str] = None,
+        response_format_hint: Optional[str] = None,
     ) -> str:
         prompt_parts = [
             f"Generate {number_of_questions} coding question(s) at '{difficulty}' difficulty.",
@@ -126,8 +128,18 @@ Do not include any prose, explanations, or markdown code blocks outside of the J
         else:
             prompt_parts.append(f"Choose from standard industry topics: {', '.join(STANDARD_CODING_TOPICS[:6])}.")
 
-        if languages:
+        if response_format_hint == "text_or_code":
+            prompt_parts.append(
+                "Topic format: structured architecture/design or conceptual technical problem (Submit-only, evaluated via qualitative review). "
+                "Provide a clear scenario, requirements in 'description', representative design scenario/parameters in 'input', and expected design/API deliverables in 'expected_output'."
+            )
+        elif languages:
             prompt_parts.append(f"Target programming languages: {', '.join(languages)}.")
+            if execution_mode == "submit_only":
+                prompt_parts.append(
+                    "Execution mode: submit_only (no integrated compiler or live test-runner is used). "
+                    "Design self-contained coding problems assessable via code review with clear sample input and expected output, without assuming automated sandbox execution."
+                )
         if query_languages:
             prompt_parts.append(f"Target query languages: {', '.join(query_languages)}.")
         if original_technologies:
@@ -154,6 +166,8 @@ Do not include any prose, explanations, or markdown code blocks outside of the J
         original_technologies: Optional[List[str]] = None,
         query_languages: Optional[List[str]] = None,
         existing_titles: Optional[List[str]] = None,
+        execution_mode: Optional[str] = None,
+        response_format_hint: Optional[str] = None,
     ) -> List[AIGeneratedQuestion]:
         """
         Invokes DeepSeek LLM gateway with structured JSON schema to generate technical questions.
@@ -170,6 +184,8 @@ Do not include any prose, explanations, or markdown code blocks outside of the J
             original_technologies=original_technologies,
             query_languages=query_languages,
             existing_titles=existing_titles,
+            execution_mode=execution_mode,
+            response_format_hint=response_format_hint,
         )
 
         messages = [
