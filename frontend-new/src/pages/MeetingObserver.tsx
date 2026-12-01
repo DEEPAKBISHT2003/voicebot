@@ -47,6 +47,9 @@ const schema = zod.object({
 
 type FormData = zod.infer<typeof schema>;
 
+// Set to true to enable Technical Coding Round toggle, false to keep it visible but disabled
+const IS_TECHNICAL_CODING_ENABLED = false;
+
 export const DEFAULT_COPILOT_PROMPT = `You are an expert technical assistant.
 
 Real-Time Guidance Rules:
@@ -180,7 +183,9 @@ export const MeetingObserver: React.FC = () => {
         custom_prompt: data.custom_prompt || DEFAULT_COPILOT_PROMPT,
         interviewer: data.interviewer?.trim() || undefined,
         candidate_name: data.candidate_name.trim(),
-        technical_coding_enabled: Boolean(data.technical_coding_enabled),
+        technical_coding_enabled: IS_TECHNICAL_CODING_ENABLED
+          ? Boolean(data.technical_coding_enabled)
+          : false,
       };
 
       const copilotResponse = await startCopilot(startPayload);
@@ -371,7 +376,12 @@ export const MeetingObserver: React.FC = () => {
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <label htmlFor="technical_coding_enabled" className="text-sm font-bold text-gray-900 cursor-pointer">
+                    <label
+                      htmlFor="technical_coding_enabled"
+                      className={`text-sm font-bold text-gray-900 ${
+                        IS_TECHNICAL_CODING_ENABLED ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
+                      }`}
+                    >
                       Technical Coding Round
                     </label>
                     <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
@@ -383,11 +393,16 @@ export const MeetingObserver: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer">
+              <label
+                className={`relative inline-flex items-center ${
+                  IS_TECHNICAL_CODING_ENABLED ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'
+                }`}
+              >
                 <input
                   type="checkbox"
                   id="technical_coding_enabled"
                   data-testid="technical-coding-toggle"
+                  disabled={!IS_TECHNICAL_CODING_ENABLED}
                   className="sr-only peer"
                   {...register('technical_coding_enabled')}
                 />
