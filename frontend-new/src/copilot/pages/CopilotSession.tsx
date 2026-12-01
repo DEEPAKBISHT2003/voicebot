@@ -20,7 +20,8 @@ import {
   Download,
   Loader2,
   Code,
-  Users
+  Users,
+  AlertCircle
 } from 'lucide-react';
 import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } from '../hooks/useCopilotAudio';
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
@@ -99,6 +100,7 @@ export const CopilotSession: React.FC = () => {
   const [isSimulationFinished, setIsSimulationFinished] = useState<boolean>(false);
   const [isGeneratingReport, setIsGeneratingReport] = useState<boolean>(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
+  const [pdfDownloadError, setPdfDownloadError] = useState<string | null>(null);
   const [isServiceOff, setIsServiceOff] = useState<boolean>(false);
   const [isServiceOffLoading, setIsServiceOffLoading] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -469,6 +471,7 @@ export const CopilotSession: React.FC = () => {
   const handleDownloadPdf = async () => {
     if (!id) return;
     try {
+      setPdfDownloadError(null);
       setIsDownloadingPdf(true);
       const blob = await downloadReportPdf(id);
       const url = window.URL.createObjectURL(blob);
@@ -481,7 +484,7 @@ export const CopilotSession: React.FC = () => {
       window.URL.revokeObjectURL(url);
     } catch (err: any) {
       console.error('Failed to download PDF report:', err);
-      alert('Failed to download PDF report. Please ensure the evaluation is finalized.');
+      setPdfDownloadError('Failed to download PDF report. Please ensure the evaluation is finalized.');
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -489,6 +492,24 @@ export const CopilotSession: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {pdfDownloadError && (
+        <div
+          role="alert"
+          data-testid="pdf-download-error-toast"
+          className="fixed bottom-4 right-4 z-50 max-w-md bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl shadow-lg flex items-start gap-2.5 text-xs"
+        >
+          <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+          <span className="flex-1 font-medium">{pdfDownloadError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error notification"
+            onClick={() => setPdfDownloadError(null)}
+            className="text-red-500 hover:text-red-700 shrink-0 font-bold leading-none px-1"
+          >
+            ×
+          </button>
+        </div>
+      )}
       {/* Top Header Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-secondary p-4 rounded-xl border border-border-gray shadow-sm">
         <div className="flex items-center gap-3">

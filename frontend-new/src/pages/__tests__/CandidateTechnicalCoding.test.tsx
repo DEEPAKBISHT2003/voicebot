@@ -3044,4 +3044,100 @@ describe('CandidateTechnicalCoding Component', () => {
     expect(screen.getByTestId('submit-only-mode-badge')).toHaveTextContent(/Design \/ Conceptual/i);
     expect(screen.getByTestId('submit-code-btn')).toBeInTheDocument();
   });
+
+  it('Reset Code modal: Cancel/Escape preserves draft, Confirm resets only active language draft', async () => {
+    window.location.hash = '#token=reset-modal-token-123';
+    vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
+      valid: true,
+      status: 'IN_PROGRESS',
+      session_id: 'sess-reset-modal',
+      languages: ['python', 'javascript'],
+      query_languages: [],
+      runtime_languages: ['python', 'javascript'],
+      question: {
+        id: 'q-reset-1',
+        question_number: 1,
+        title: 'Two Sum Reset Test',
+        description: 'Return indices of two numbers.',
+        difficulty: 'easy',
+        topic: 'arrays',
+        programming_language: 'python',
+        supported_languages: ['python', 'javascript'],
+        starter_code: {
+          python: 'def two_sum():\n    pass',
+          javascript: 'function twoSum() {}',
+        },
+        response_format: 'code',
+        execution_mode: 'run_and_submit',
+        runtime_supported: true,
+        editor_language: 'python',
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/technical-coding#token=reset-modal-token-123']}>
+        <CandidateTechnicalCoding />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText(/Two Sum Reset Test/i)).toBeInTheDocument());
+
+    const editor = screen.getByTestId('monaco-editor-textarea') as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: 'def two_sum():\n    return [0, 1]' } });
+    expect(editor.value).toBe('def two_sum():\n    return [0, 1]');
+
+    // Switch to JS and edit JS draft
+    fireEvent.click(screen.getByTestId('lang-select-javascript'));
+    await waitFor(() => {
+      expect((screen.getByTestId('monaco-editor-textarea') as HTMLTextAreaElement).value).toBe('function twoSum() {}');
+    });
+    fireEvent.change(screen.getByTestId('monaco-editor-textarea'), {
+      target: { value: 'function twoSum() { return [0, 1]; }' },
+    });
+
+    // Switch back to Python
+    fireEvent.click(screen.getByTestId('lang-select-python'));
+    await waitFor(() => {
+      expect((screen.getByTestId('monaco-editor-textarea') as HTMLTextAreaElement).value).toBe(
+        'def two_sum():\n    return [0, 1]'
+      );
+    });
+
+    // Click Reset -> Cancel preserves Python draft
+    fireEvent.click(screen.getByTitle('Reset code to initial starter template'));
+    const dialog = screen.getByTestId('reset-code-confirm-dialog');
+    expect(dialog).toHaveAttribute('role', 'dialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveTextContent('Reset Code?');
+    fireEvent.click(screen.getByTestId('reset-code-confirm-dialog-cancel-btn'));
+    expect(screen.queryByTestId('reset-code-confirm-dialog')).not.toBeInTheDocument();
+    expect((screen.getByTestId('monaco-editor-textarea') as HTMLTextAreaElement).value).toBe(
+      'def two_sum():\n    return [0, 1]'
+    );
+
+    // Click Reset -> Escape preserves Python draft
+    fireEvent.click(screen.getByTitle('Reset code to initial starter template'));
+    expect(screen.getByTestId('reset-code-confirm-dialog')).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('reset-code-confirm-dialog')).not.toBeInTheDocument();
+    expect((screen.getByTestId('monaco-editor-textarea') as HTMLTextAreaElement).value).toBe(
+      'def two_sum():\n    return [0, 1]'
+    );
+
+    // Click Reset -> Confirm resets Python draft only
+    fireEvent.click(screen.getByTitle('Reset code to initial starter template'));
+    fireEvent.click(screen.getByTestId('reset-code-confirm-dialog-confirm-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('reset-code-confirm-dialog')).not.toBeInTheDocument();
+    });
+    expect((screen.getByTestId('monaco-editor-textarea') as HTMLTextAreaElement).value).toBe('def two_sum():\n    pass');
+
+    // JS draft must remain untouched
+    fireEvent.click(screen.getByTestId('lang-select-javascript'));
+    await waitFor(() => {
+      expect((screen.getByTestId('monaco-editor-textarea') as HTMLTextAreaElement).value).toBe(
+        'function twoSum() { return [0, 1]; }'
+      );
+    });
+  });
 });

@@ -47,6 +47,7 @@ import {
   type QuestionUpdatePayload,
   type QuestionRecommendation,
 } from '../../api/copilot';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface TechnicalCodingInterviewerPanelProps {
   sessionId: string;
@@ -93,6 +94,16 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [editForm, setEditForm] = useState<QuestionUpdatePayload>({});
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
+
+  // In-app confirmation dialog state (End Round, Publish, Delete)
+  const [confirmAction, setConfirmAction] = useState<
+    | { type: 'END_ROUND' }
+    | { type: 'PUBLISH_QUESTION'; questionId: string; title: string }
+    | { type: 'DELETE_QUESTION'; questionId: string; title: string }
+    | null
+  >(null);
+  const [isConfirming, setIsConfirming] = useState<boolean>(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   // Active published question tracker
   const publishedQuestion = questions.find((q) => q.status === 'PUBLISHED');
@@ -241,26 +252,32 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   };
 
   // Round Control Handlers
-  const handleRoundControl = async (action: 'PAUSE' | 'RESUME' | 'END') => {
-    if (action === 'END') {
-      const confirmEnd = window.confirm(
-        'Are you sure you want to end the technical coding round? The candidate will no longer be able to run code.'
-      );
-      if (!confirmEnd) return;
-    }
-
+  const executeRoundControl = async (action: 'PAUSE' | 'RESUME' | 'END'): Promise<boolean> => {
     setIsControllingRound(true);
     try {
       const res = await controlTechnicalCodingRound(sessionId, action);
       setRoundStatus(res.status);
       flashSuccess(`Coding round ${action.toLowerCase()}d successfully.`);
       await loadQuestions();
+      return true;
     } catch (err: any) {
       console.error(`Failed to ${action} coding round:`, err);
-      setError(err?.response?.data?.detail || err?.message || `Failed to ${action} round`);
+      const msg = err?.response?.data?.detail || err?.message || `Failed to ${action} round`;
+      setError(msg);
+      setConfirmError(msg);
+      return false;
     } finally {
       setIsControllingRound(false);
     }
+  };
+
+  const handleRoundControl = async (action: 'PAUSE' | 'RESUME' | 'END') => {
+    if (action === 'END') {
+      setConfirmError(null);
+      setConfirmAction({ type: 'END_ROUND' });
+      return;
+    }
+    await executeRoundControl(action);
   };
 
   // Selected-Topic AI Question Generation Handler (immutable topic snapshot + idempotency retry key)
@@ -316,24 +333,27 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   };
 
   // Publish Question
-  const handlePublish = async (questionId: string) => {
+  const handlePublish = (questionId: string) => {
     const qToPublish = questions.find((q) => q.id === questionId);
     if (!qToPublish) return;
+    setConfirmError(null);
+    setConfirmAction({ type: 'PUBLISH_QUESTION', questionId, title: qToPublish.title });
+  };
 
-    const confirmPub = window.confirm(
-      `Publish "${qToPublish.title}" to the candidate workspace? This will replace any currently published problem.`
-    );
-    if (!confirmPub) return;
-
+  const executePublish = async (questionId: string): Promise<boolean> => {
     try {
       setError(null);
       const updated = await publishTechnicalQuestion(sessionId, questionId);
       flashSuccess(`Published "${updated.title}" to candidate workspace.`);
       await loadQuestions();
       await loadRecommendation();
+      return true;
     } catch (err: any) {
       console.error('Publish failed:', err);
-      setError(err?.response?.data?.detail || err?.message || 'Failed to publish question');
+      const msg = err?.response?.data?.detail || err?.message || 'Failed to publish question';
+      setError(msg);
+      setConfirmError(msg);
+      return false;
     }
   };
 
@@ -352,10 +372,17 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   };
 
   // Delete Draft Question
-  const handleDelete = async (questionId: string) => {
-    const confirmDel = window.confirm('Are you sure you want to delete this question?');
-    if (!confirmDel) return;
+  const handleDelete = (questionId: string) => {
+    const qToDelete = questions.find((q) => q.id === questionId);
+    setConfirmError(null);
+    setConfirmAction({
+      type: 'DELETE_QUESTION',
+      questionId,
+      title: qToDelete?.title || 'this question',
+    });
+  };
 
+  const executeDelete = async (questionId: string): Promise<boolean> => {
     try {
       setError(null);
       await deleteTechnicalQuestion(sessionId, questionId);
@@ -365,9 +392,34 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
         setSelectedQuestion(null);
       }
       await loadRecommendation();
+      return true;
     } catch (err: any) {
       console.error('Delete failed:', err);
-      setError(err?.response?.data?.detail || err?.message || 'Failed to delete question');
+      const msg = err?.response?.data?.detail || err?.message || 'Failed to delete question';
+      setError(msg);
+      setConfirmError(msg);
+      return false;
+    }
+  };
+
+  const handleConfirmDialogAction = async () => {
+    if (!confirmAction || isConfirming) return;
+    setIsConfirming(true);
+    setConfirmError(null);
+    try {
+      let ok = false;
+      if (confirmAction.type === 'END_ROUND') {
+        ok = await executeRoundControl('END');
+      } else if (confirmAction.type === 'PUBLISH_QUESTION') {
+        ok = await executePublish(confirmAction.questionId);
+      } else if (confirmAction.type === 'DELETE_QUESTION') {
+        ok = await executeDelete(confirmAction.questionId);
+      }
+      if (ok) {
+        setConfirmAction(null);
+      }
+    } finally {
+      setIsConfirming(false);
     }
   };
 
@@ -1241,6 +1293,48 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(confirmAction)}
+        testId="interviewer-confirm-dialog"
+        title={
+          confirmAction?.type === 'END_ROUND'
+            ? 'End Technical Coding Round?'
+            : confirmAction?.type === 'PUBLISH_QUESTION'
+              ? 'Publish Question?'
+              : 'Delete Question?'
+        }
+        message={
+          confirmAction?.type === 'END_ROUND' ? (
+            'Ending this round will prevent the candidate from accessing or submitting further coding questions. Existing submissions and evaluations will be preserved.'
+          ) : confirmAction?.type === 'PUBLISH_QUESTION' ? (
+            <>
+              Publishing <strong>{confirmAction.title}</strong> will make it available in the candidate workspace and replace the currently published problem.
+            </>
+          ) : (
+            'Are you sure you want to delete this question?'
+          )
+        }
+        confirmLabel={
+          confirmAction?.type === 'END_ROUND'
+            ? 'End Round'
+            : confirmAction?.type === 'PUBLISH_QUESTION'
+              ? 'Publish Question'
+              : 'Delete'
+        }
+        cancelLabel="Cancel"
+        variant={confirmAction?.type === 'PUBLISH_QUESTION' ? 'primary' : 'danger'}
+        theme="light"
+        isLoading={isConfirming}
+        error={confirmError}
+        onConfirm={handleConfirmDialogAction}
+        onCancel={() => {
+          if (!isConfirming) {
+            setConfirmAction(null);
+            setConfirmError(null);
+          }
+        }}
+      />
     </div>
   );
 };
