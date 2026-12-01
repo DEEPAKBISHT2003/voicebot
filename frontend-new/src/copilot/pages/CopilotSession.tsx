@@ -85,8 +85,8 @@ export const CopilotSession: React.FC = () => {
   const [accessRole, setAccessRole] = useState<'OWNER' | 'CO_INTERVIEWER' | 'ADMIN'>('OWNER');
   const [isParticipantsOpen, setIsParticipantsOpen] = useState<boolean>(false);
   const [isAccessForbidden, setIsAccessForbidden] = useState<boolean>(false);
-  const canManageLifecycle = accessRole === 'OWNER' || accessRole === 'ADMIN';
-  const canManageParticipants = accessRole === 'OWNER' || accessRole === 'ADMIN';
+  const canManageLifecycle = accessRole === 'OWNER';
+  const canManageParticipants = accessRole === 'OWNER';
 
   const [uiMode, setUiMode] = useState<'live' | 'report'>('live');
   const [finalReport, setFinalReport] = useState<CopilotFinalReport | null>(null);
@@ -626,7 +626,7 @@ export const CopilotSession: React.FC = () => {
                 </div>
               )}
 
-              {/* Dedicated SERVICE OFF / Disconnect Button (OWNER & ADMIN only) */}
+              {/* Dedicated SERVICE OFF / Disconnect Button (OWNER only, including ADMIN who owns the session) */}
               {canManageLifecycle && (((!isServiceOff && !isCompletedSession) || isServiceOffLoading)) && (
                 <button
                   onClick={handleServiceOff}
@@ -636,6 +636,18 @@ export const CopilotSession: React.FC = () => {
                 >
                   <Power className="h-3.5 w-3.5" />
                   {isServiceOffLoading ? 'Disconnecting...' : 'Disconnect'}
+                </button>
+              )}
+
+              {/* Local-only Leave Interview Button for ADMIN observing another user's interview */}
+              {accessRole === 'ADMIN' && (
+                <button
+                  onClick={handleExitSession}
+                  className="flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg shadow-sm transition-all border bg-white hover:bg-secondary text-primary border-border-gray active:scale-95 cursor-pointer"
+                  title="Leave your observer view without stopping the interview"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Leave Interview
                 </button>
               )}
             </>

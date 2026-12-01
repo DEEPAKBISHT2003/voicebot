@@ -52,6 +52,7 @@ def _serialize_participant(
         "email": getattr(u, "email", None) if u else None,
         "name": getattr(u, "name", None) if u else None,
         "role": participant.role,
+        "global_role": getattr(u, "role", None) if u else None,
         "status": participant.status,
         "invited_by": str(participant.invited_by) if participant.invited_by else None,
         "created_at": participant.created_at.isoformat() if participant.created_at else None,
@@ -68,8 +69,8 @@ async def invite_co_interviewer(
     actor_user: UserModel,
 ) -> Dict[str, Any]:
     """
-    Invite an existing registered USER as CO_INTERVIEWER, or reactivate a REVOKED record.
-    Never allows assigning OWNER or ADMIN, and never creates duplicate (session_id, user_id) rows.
+    Invite an existing registered USER or ADMIN as CO_INTERVIEWER, or reactivate a REVOKED record.
+    Always assigns role=CO_INTERVIEWER and never creates duplicate (session_id, user_id) rows.
     """
     sid_uuid = _parse_uuid(session_id, "session_id")
     target_uuid = _parse_uuid(target_user_id, "user_id")
@@ -79,12 +80,6 @@ async def invite_co_interviewer(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Target user not found or inactive.",
-        )
-
-    if str(target_user.role or "").strip().upper() == "ADMIN":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Administrator accounts already have global access and cannot be invited as co-interviewers.",
         )
 
     if _is_effective_owner_user(target_user, session_dict):
@@ -205,6 +200,7 @@ async def list_session_participants(
             "email": owner_user.email if owner_user else (owner_email or None),
             "name": owner_user.name if owner_user else None,
             "role": "OWNER",
+            "global_role": getattr(owner_user, "role", None) if owner_user else None,
             "status": "ACTIVE",
             "invited_by": None,
             "created_at": session_dict.get("timestamp"),

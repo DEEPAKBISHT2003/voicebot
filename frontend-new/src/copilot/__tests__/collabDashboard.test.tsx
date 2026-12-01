@@ -104,4 +104,116 @@ describe('ParticipantsPanel (Phase 2C)', () => {
     expect(screen.queryByRole('button', { name: /Revoke/i })).not.toBeInTheDocument();
     expect(copilotApi.listUserDirectory).not.toHaveBeenCalled();
   });
+
+  it('shows active USER and ADMIN accounts in dropdown, allows inviting ADMIN as CO_INTERVIEWER, and re-inviting revoked ADMIN', async () => {
+    vi.mocked(copilotApi.listSessionParticipants)
+      .mockResolvedValueOnce({
+        session_id: 'sess-1',
+        participants: [
+          {
+            id: null,
+            session_id: 'sess-1',
+            user_id: 'u-owner',
+            email: 'owner@test.com',
+            name: 'Owner',
+            role: 'OWNER',
+            global_role: 'USER',
+            status: 'ACTIVE',
+            invited_by: null,
+            created_at: null,
+            updated_at: null,
+            revoked_at: null,
+          },
+          {
+            id: 'p-rev-adm',
+            session_id: 'sess-1',
+            user_id: 'u-adm-rev',
+            email: 'revadm@test.com',
+            name: 'Revoked Admin',
+            role: 'CO_INTERVIEWER',
+            global_role: 'ADMIN',
+            status: 'REVOKED',
+            invited_by: 'u-owner',
+            created_at: null,
+            updated_at: null,
+            revoked_at: '2026-12-01T10:00:00Z',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        session_id: 'sess-1',
+        participants: [
+          {
+            id: null,
+            session_id: 'sess-1',
+            user_id: 'u-owner',
+            email: 'owner@test.com',
+            name: 'Owner',
+            role: 'OWNER',
+            global_role: 'USER',
+            status: 'ACTIVE',
+            invited_by: null,
+            created_at: null,
+            updated_at: null,
+            revoked_at: null,
+          },
+          {
+            id: 'p-adm-1',
+            session_id: 'sess-1',
+            user_id: 'u-adm-1',
+            email: 'ankit@test.com',
+            name: 'Ankit',
+            role: 'CO_INTERVIEWER',
+            global_role: 'ADMIN',
+            status: 'ACTIVE',
+            invited_by: 'u-owner',
+            created_at: null,
+            updated_at: null,
+            revoked_at: null,
+          },
+        ],
+      });
+
+    vi.mocked(copilotApi.listUserDirectory).mockResolvedValue([
+      { id: 'u-usr-1', email: 'rahul@test.com', name: 'Rahul', role: 'USER' },
+      { id: 'u-adm-1', email: 'ankit@test.com', name: 'Ankit', role: 'ADMIN' },
+    ]);
+    vi.mocked(copilotApi.inviteSessionParticipant).mockResolvedValue({
+      id: 'p-adm-1',
+      session_id: 'sess-1',
+      user_id: 'u-adm-1',
+      email: 'ankit@test.com',
+      name: 'Ankit',
+      role: 'CO_INTERVIEWER',
+      global_role: 'ADMIN',
+      status: 'ACTIVE',
+      invited_by: 'u-owner',
+      created_at: null,
+      updated_at: null,
+      revoked_at: null,
+    });
+
+    render(
+      <ParticipantsPanel sessionId="sess-1" isOpen={true} canManage={true} onClose={vi.fn()} />
+    );
+
+    const select = await screen.findByLabelText('Select co-interviewer');
+    expect(screen.getByRole('option', { name: /Rahul.*\[USER\]/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Ankit.*\[ADMIN\]/i })).toBeInTheDocument();
+
+    // Re-invite button visible for revoked ADMIN
+    expect(screen.getByRole('button', { name: /Re-invite/i })).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: 'u-adm-1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Invite$/i }));
+
+    await waitFor(() => {
+      expect(copilotApi.inviteSessionParticipant).toHaveBeenCalledWith('sess-1', 'u-adm-1');
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Ankit')).toBeInTheDocument();
+      expect(screen.getByText('CO_INTERVIEWER')).toBeInTheDocument();
+      expect(screen.getByText('ADMIN')).toBeInTheDocument();
+    });
+  });
 });

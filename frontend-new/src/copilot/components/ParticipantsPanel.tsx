@@ -140,6 +140,7 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
                 {invitableUsers.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name ? `${u.name} (${u.email})` : u.email}
+                    {u.role ? ` [${u.role}]` : ''}
                   </option>
                 ))}
               </select>
@@ -186,6 +187,11 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
                           {isOwner && <Shield className="h-2.5 w-2.5" />}
                           {p.role}
                         </span>
+                        {p.global_role && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                            {p.global_role}
+                          </span>
+                        )}
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                             isRevoked

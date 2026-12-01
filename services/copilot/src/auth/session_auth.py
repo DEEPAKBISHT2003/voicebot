@@ -41,8 +41,11 @@ CO_INTERVIEWER_PERMISSIONS: Set[SessionPermission] = {
     SessionPermission.PIN_PERSONAL_QUESTIONS,
 }
 
+# Observing ADMINs retain global read/join/pin access without lifecycle or mutation controls.
+ADMIN_OBSERVER_PERMISSIONS: Set[SessionPermission] = set(CO_INTERVIEWER_PERMISSIONS)
+
 ROLE_PERMISSIONS: Dict[str, Set[SessionPermission]] = {
-    SessionRole.ADMIN.value: ALL_PERMISSIONS,
+    SessionRole.ADMIN.value: ADMIN_OBSERVER_PERMISSIONS,
     SessionRole.OWNER.value: ALL_PERMISSIONS,
     SessionRole.CO_INTERVIEWER.value: CO_INTERVIEWER_PERMISSIONS,
 }
@@ -180,21 +183,10 @@ async def authorize_session_access(
     session_dict = _normalize_session_dict(sid, session)
     user_role = str(getattr(user, "role", "") or "").strip().upper()
     user_id = getattr(user, "id", None)
+    is_global_admin = user_role == SessionRole.ADMIN.value
 
-    # 1. Global ADMIN access (auditable)
-    if user_role == SessionRole.ADMIN.value:
-        logger.info(
-            f"[Audit][SessionAuth] ADMIN global access granted: "
-            f"user_id={user_id}, session_id={sid}, permission={required_permission.value}"
-        )
-        return SessionAccessResult(
-            session_id=sid,
-            session=session_dict,
-            effective_role=SessionRole.ADMIN.value,
-            is_admin=True,
-        )
-
-    # 2. Legacy ownership compatibility (session.user_id / session.organizer_email)
+    # 1. Legacy ownership compatibility (session.user_id / session.organizer_email)
+    # Checked before global ADMIN fallback so an ADMIN who owns an interview retains OWNER privileges.
     if _is_legacy_owner(user, session_dict):
         effective_role = SessionRole.OWNER.value
         if required_permission not in ROLE_PERMISSIONS[effective_role]:
@@ -207,9 +199,10 @@ async def authorize_session_access(
             session=session_dict,
             effective_role=effective_role,
             is_legacy_owner=True,
+            is_admin=is_global_admin,
         )
 
-    # 3. Explicit participant membership lookup
+    # 2. Explicit participant membership lookup (takes precedence over global ADMIN observer fallback)
     participant = await _find_active_participant(sid, user_id)
     if participant is not None:
         p_role = str(getattr(participant, "role", "") or "").strip().upper()
@@ -233,7 +226,30 @@ async def authorize_session_access(
             session_id=sid,
             session=session_dict,
             effective_role=p_role,
+            is_admin=is_global_admin,
             participant=participant,
+        )
+
+    # 3. Global ADMIN observer access (auditable, read/join/pin only; no lifecycle/prompt/participant mutation)
+    if is_global_admin:
+        if required_permission not in ADMIN_OBSERVER_PERMISSIONS:
+            logger.info(
+                f"[Audit][SessionAuth] ADMIN observer permission denied: "
+                f"user_id={user_id}, session_id={sid}, required={required_permission.value}"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permission '{required_permission.value}' is restricted to the interview owner.",
+            )
+        logger.info(
+            f"[Audit][SessionAuth] ADMIN global access granted: "
+            f"user_id={user_id}, session_id={sid}, permission={required_permission.value}"
+        )
+        return SessionAccessResult(
+            session_id=sid,
+            session=session_dict,
+            effective_role=SessionRole.ADMIN.value,
+            is_admin=True,
         )
 
     # 4. Deny unrelated or revoked users
