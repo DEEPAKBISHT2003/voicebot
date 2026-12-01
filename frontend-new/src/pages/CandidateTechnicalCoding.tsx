@@ -29,6 +29,7 @@ import {
   type CodeExecutionResult,
   type CandidateSubmissionResponse,
 } from '../api/copilot';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 type ValidationState =
   | 'LOADING'
@@ -220,6 +221,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
   // Submission & Grading State (Phase 2.2 & 2.2.1)
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [showSubmitModal, setShowSubmitModal] = useState<boolean>(false);
+  const [showResetModal, setShowResetModal] = useState<boolean>(false);
   const [submissionResult, setSubmissionResult] = useState<CandidateSubmissionResponse | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const isSubmittingRef = useRef<boolean>(false);
@@ -792,25 +794,25 @@ export const CandidateTechnicalCoding: React.FC = () => {
 
   // Reset starter code for the active question & language
   const handleResetTemplate = () => {
+    if (!activeLanguage || isQuestionLocked) return;
+    setShowResetModal(true);
+  };
+
+  const handleConfirmResetTemplate = () => {
     if (!activeLanguage) return;
     pendingSubmissionRef.current = null;
     savePendingSubmissionToStorage(null);
-    if (
-      window.confirm(
-        'Are you sure you want to reset your code to the initial starter template? Current unsaved draft for this language will be replaced.'
-      )
-    ) {
-      const starter =
-        question?.starter_code?.[activeLanguage] || DEFAULT_STARTERS[activeLanguage] || '';
+    const starter =
+      question?.starter_code?.[activeLanguage] || DEFAULT_STARTERS[activeLanguage] || '';
 
-      setDraftsByQuestionId((prev) => ({
-        ...prev,
-        [activeQuestionId]: {
-          ...(prev[activeQuestionId] || {}),
-          [activeLanguage]: starter,
-        },
-      }));
-    }
+    setDraftsByQuestionId((prev) => ({
+      ...prev,
+      [activeQuestionId]: {
+        ...(prev[activeQuestionId] || {}),
+        [activeLanguage]: starter,
+      },
+    }));
+    setShowResetModal(false);
   };
 
   // -------------------------------------------------------------
@@ -1748,6 +1750,19 @@ export const CandidateTechnicalCoding: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={showResetModal}
+        testId="reset-code-confirm-dialog"
+        title="Reset Code?"
+        message="Are you sure you want to reset your code to the initial starter template? Your current unsaved draft for this language will be replaced."
+        confirmLabel="Reset Code"
+        cancelLabel="Cancel"
+        variant="warning"
+        theme="dark"
+        onConfirm={handleConfirmResetTemplate}
+        onCancel={() => setShowResetModal(false)}
+      />
     </div>
   );
 };

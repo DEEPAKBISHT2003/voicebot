@@ -20,7 +20,8 @@ import {
   Download,
   Loader2,
   Code,
-  Users
+  Users,
+  AlertCircle
 } from 'lucide-react';
 import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } from '../hooks/useCopilotAudio';
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
@@ -99,6 +100,7 @@ export const CopilotSession: React.FC = () => {
   const [isSimulationFinished, setIsSimulationFinished] = useState<boolean>(false);
   const [isGeneratingReport, setIsGeneratingReport] = useState<boolean>(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
+  const [pdfDownloadError, setPdfDownloadError] = useState<string | null>(null);
   const [isServiceOff, setIsServiceOff] = useState<boolean>(false);
   const [isServiceOffLoading, setIsServiceOffLoading] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -196,7 +198,7 @@ export const CopilotSession: React.FC = () => {
           if (!res.access_role || res.access_role === 'OWNER') {
             try {
               localStorage.setItem(storageKey, id);
-            } catch {}
+            } catch { }
           }
           setIsCompletedSession(false);
           startConnection();
@@ -469,6 +471,7 @@ export const CopilotSession: React.FC = () => {
   const handleDownloadPdf = async () => {
     if (!id) return;
     try {
+      setPdfDownloadError(null);
       setIsDownloadingPdf(true);
       const blob = await downloadReportPdf(id);
       const url = window.URL.createObjectURL(blob);
@@ -481,7 +484,7 @@ export const CopilotSession: React.FC = () => {
       window.URL.revokeObjectURL(url);
     } catch (err: any) {
       console.error('Failed to download PDF report:', err);
-      alert('Failed to download PDF report. Please ensure the evaluation is finalized.');
+      setPdfDownloadError('Failed to download PDF report. Please ensure the evaluation is finalized.');
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -489,6 +492,24 @@ export const CopilotSession: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {pdfDownloadError && (
+        <div
+          role="alert"
+          data-testid="pdf-download-error-toast"
+          className="fixed bottom-4 right-4 z-50 max-w-md bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl shadow-lg flex items-start gap-2.5 text-xs"
+        >
+          <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+          <span className="flex-1 font-medium">{pdfDownloadError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error notification"
+            onClick={() => setPdfDownloadError(null)}
+            className="text-red-500 hover:text-red-700 shrink-0 font-bold leading-none px-1"
+          >
+            ×
+          </button>
+        </div>
+      )}
       {/* Top Header Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-secondary p-4 rounded-xl border border-border-gray shadow-sm">
         <div className="flex items-center gap-3">
@@ -578,10 +599,10 @@ export const CopilotSession: React.FC = () => {
                 disabled={!isViewResultsEnabled}
                 title={getFinalResultsTooltip()}
                 className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg shadow-md transition-all border ${!isViewResultsEnabled
-                    ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed shadow-none'
-                    : isSimulationFinished
-                      ? 'bg-green-600 hover:bg-green-700 text-white border-green-700 cursor-pointer animate-bounce'
-                      : 'bg-primary hover:bg-primary/90 text-white border-primary cursor-pointer'
+                  ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed shadow-none'
+                  : isSimulationFinished
+                    ? 'bg-green-600 hover:bg-green-700 text-white border-green-700 cursor-pointer animate-bounce'
+                    : 'bg-primary hover:bg-primary/90 text-white border-primary cursor-pointer'
                   }`}
               >
                 {isCompiling ? (
@@ -611,12 +632,12 @@ export const CopilotSession: React.FC = () => {
               ) : (
                 <div className="flex items-center gap-2 px-3 py-1.5 bg-white rounded-lg border border-border-gray shadow-xs">
                   <span className={`h-2.5 w-2.5 rounded-full ${readiness.interviewReady
-                      ? 'bg-green-500 animate-pulse'
-                      : status === 'connected'
-                        ? 'bg-blue-500 animate-pulse'
-                        : status === 'connecting'
-                          ? 'bg-amber-500 animate-pulse'
-                          : 'bg-muted-gray'
+                    ? 'bg-green-500 animate-pulse'
+                    : status === 'connected'
+                      ? 'bg-blue-500 animate-pulse'
+                      : status === 'connecting'
+                        ? 'bg-amber-500 animate-pulse'
+                        : 'bg-muted-gray'
                     }`} />
                   <span className="text-xs font-bold capitalize text-primary">
                     {readiness.interviewReady
@@ -876,8 +897,8 @@ export const CopilotSession: React.FC = () => {
                 <div
                   key={q.id}
                   className={`bg-white rounded-lg p-3 border text-xs text-primary shadow-sm leading-relaxed flex flex-col gap-2 transition-all ${q.isPinned
-                      ? 'border-amber-400 ring-1 ring-amber-300'
-                      : 'border-border-gray/80 hover:border-purple-300'
+                    ? 'border-amber-400 ring-1 ring-amber-300'
+                    : 'border-border-gray/80 hover:border-purple-300'
                     }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -897,8 +918,8 @@ export const CopilotSession: React.FC = () => {
                       onClick={() => togglePinQuestion(q.id)}
                       title={q.isPinned ? 'Unpin question' : 'Pin question'}
                       className={`p-1 rounded transition-colors ${q.isPinned
-                          ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
-                          : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
+                        ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
+                        : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
                         }`}
                     >
                       <Pin className={`h-3.5 w-3.5 ${q.isPinned ? 'fill-amber-500' : ''}`} />
@@ -1086,9 +1107,9 @@ export const CopilotSession: React.FC = () => {
                     <span className="font-bold text-primary text-sm tracking-wide">
                       TECHNICAL CODING ROUND
                     </span>
-                    <span className="text-[10px] font-extrabold uppercase bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full border border-indigo-200">
+                    {/* <span className="text-[10px] font-extrabold uppercase bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full border border-indigo-200">
                       AI Questions & Candidate Controls
-                    </span>
+                    </span> */}
                   </div>
                   {isTechnicalCodingExpanded ? <ChevronUp className="h-4 w-4 text-primary" /> : <ChevronDown className="h-4 w-4 text-primary" />}
                 </button>
@@ -1718,8 +1739,8 @@ export const CopilotSession: React.FC = () => {
                     </span>
 
                     <div className={`group relative rounded-xl p-3.5 max-w-[90%] border shadow-sm transition-all ${isCandidate
-                        ? 'bg-white border-border-gray text-primary'
-                        : 'bg-primary text-white border-primary/30'
+                      ? 'bg-white border-border-gray text-primary'
+                      : 'bg-primary text-white border-primary/30'
                       }`}>
                       <p className="text-xs leading-relaxed">{msg.text}</p>
                       <span className={`block text-[9px] mt-1.5 text-right ${isCandidate ? 'text-muted-gray' : 'text-primary-foreground/75'

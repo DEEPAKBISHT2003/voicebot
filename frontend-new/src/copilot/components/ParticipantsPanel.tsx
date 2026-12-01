@@ -7,6 +7,7 @@ import {
   listUserDirectory,
 } from '../../api/copilot';
 import type { SessionParticipant, UserDirectoryEntry } from '../../types';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface ParticipantsPanelProps {
   sessionId: string;
@@ -28,6 +29,8 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [participantToRevoke, setParticipantToRevoke] = useState<SessionParticipant | null>(null);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     if (!sessionId || !isOpen) return;
@@ -77,21 +80,28 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
     }
   };
 
-  const handleRevoke = async (participant: SessionParticipant) => {
+  const handleRevoke = (participant: SessionParticipant) => {
     if (!participant.id || submitting || !canManage) return;
-    const label = participant.name || participant.email || participant.user_id;
-    if (!window.confirm(`Revoke co-interviewer access for ${label}?`)) {
-      return;
-    }
+    setRevokeError(null);
+    setParticipantToRevoke(participant);
+  };
+
+  const handleConfirmRevoke = async () => {
+    if (!participantToRevoke?.id || submitting || !canManage) return;
+    const label = participantToRevoke.name || participantToRevoke.email || participantToRevoke.user_id;
     setSubmitting(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    setRevokeError(null);
     try {
-      await revokeSessionParticipant(sessionId, participant.id);
+      await revokeSessionParticipant(sessionId, participantToRevoke.id);
       setSuccessMsg(`Revoked access for ${label}.`);
+      setParticipantToRevoke(null);
       await loadData();
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.detail || 'Failed to revoke access.');
+      const msg = err?.response?.data?.detail || 'Failed to revoke access.';
+      setErrorMsg(msg);
+      setRevokeError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -236,6 +246,37 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(participantToRevoke)}
+        testId="revoke-participant-confirm-dialog"
+        title="Revoke Co-Interviewer Access?"
+        message={
+          <>
+            Revoke access for{' '}
+            <strong>
+              {participantToRevoke?.name ||
+                participantToRevoke?.email ||
+                participantToRevoke?.user_id ||
+                'the selected co-interviewer'}
+            </strong>
+            ?
+          </>
+        }
+        confirmLabel="Revoke Access"
+        cancelLabel="Cancel"
+        variant="danger"
+        theme="light"
+        isLoading={submitting}
+        error={revokeError}
+        onConfirm={handleConfirmRevoke}
+        onCancel={() => {
+          if (!submitting) {
+            setParticipantToRevoke(null);
+            setRevokeError(null);
+          }
+        }}
+      />
     </div>
   );
 };

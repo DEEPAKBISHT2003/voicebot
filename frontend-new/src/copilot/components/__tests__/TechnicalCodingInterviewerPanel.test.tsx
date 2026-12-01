@@ -150,8 +150,7 @@ describe('TechnicalCodingInterviewerPanel Component', () => {
     });
   });
 
-  it('4. Publishes an approved question to the candidate workspace', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+  it('4. Publishes an approved question to the candidate workspace via in-app confirmation modal', async () => {
     vi.mocked(copilotApi.publishTechnicalQuestion).mockResolvedValue({
       ...mockQuestions[1],
       status: 'PUBLISHED',
@@ -167,8 +166,19 @@ describe('TechnicalCodingInterviewerPanel Component', () => {
     const publishBtn = screen.getByRole('button', { name: /^Publish$/i });
     fireEvent.click(publishBtn);
 
+    const dialog = screen.getByTestId('interviewer-confirm-dialog');
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('Publish Question?');
+    expect(dialog).toHaveTextContent('Valid Palindrome');
+    expect(copilotApi.publishTechnicalQuestion).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('interviewer-confirm-dialog-confirm-btn'));
+
     await waitFor(() => {
       expect(copilotApi.publishTechnicalQuestion).toHaveBeenCalledWith('sess-123', 'q-2');
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('interviewer-confirm-dialog')).not.toBeInTheDocument();
     });
   });
 
@@ -456,5 +466,71 @@ describe('TechnicalCodingInterviewerPanel Component', () => {
       expect(screen.getByTestId('topic-checkbox-system_design')).toBeChecked();
       expect(screen.getByTestId('topic-source-python')).toHaveTextContent('JD');
     });
+  });
+
+  it('12. Cancelling Publish Question modal closes dialog without calling API', async () => {
+    render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Valid Palindrome')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Publish$/i }));
+    expect(screen.getByTestId('interviewer-confirm-dialog')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('interviewer-confirm-dialog-cancel-btn'));
+    expect(screen.queryByTestId('interviewer-confirm-dialog')).not.toBeInTheDocument();
+    expect(copilotApi.publishTechnicalQuestion).not.toHaveBeenCalled();
+  });
+
+  it('13. End Coding Round modal requires confirmation and calls END lifecycle action', async () => {
+    vi.mocked(copilotApi.controlTechnicalCodingRound).mockResolvedValue({
+      session_id: 'sess-123',
+      status: 'ENDED',
+      action: 'END',
+    });
+
+    render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Two Sum')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /End Round/i }));
+
+    const dialog = screen.getByTestId('interviewer-confirm-dialog');
+    expect(dialog).toHaveTextContent('End Technical Coding Round?');
+    expect(copilotApi.controlTechnicalCodingRound).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('interviewer-confirm-dialog-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.controlTechnicalCodingRound).toHaveBeenCalledWith('sess-123', 'END');
+    });
+  });
+
+  it('14. Delete Question modal targets the clicked question and keeps dialog open on error', async () => {
+    vi.mocked(copilotApi.deleteTechnicalQuestion).mockRejectedValueOnce(new Error('Delete failed'));
+
+    render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Two Sum')).toBeInTheDocument();
+    });
+
+    const deleteButtons = screen.getAllByTitle('Delete draft question');
+    fireEvent.click(deleteButtons[0]);
+
+    const dialog = screen.getByTestId('interviewer-confirm-dialog');
+    expect(dialog).toHaveTextContent('Delete Question?');
+    expect(dialog).toHaveTextContent('Are you sure you want to delete this question?');
+
+    fireEvent.click(screen.getByTestId('interviewer-confirm-dialog-confirm-btn'));
+
+    await waitFor(() => {
+      expect(copilotApi.deleteTechnicalQuestion).toHaveBeenCalledWith('sess-123', 'q-1');
+      expect(screen.getByTestId('interviewer-confirm-dialog-error')).toHaveTextContent('Delete failed');
+    });
+    expect(screen.getByTestId('interviewer-confirm-dialog')).toBeInTheDocument();
   });
 });
