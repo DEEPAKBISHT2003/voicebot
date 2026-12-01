@@ -80,7 +80,7 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   const [linkError, setLinkError] = useState<string | null>(null);
 
   // Advisory Recommendation State
-  const [recommendation, setRecommendation] = useState<QuestionRecommendation | null>(null);
+  const [_recommendation, setRecommendation] = useState<QuestionRecommendation | null>(null);
 
   // AI Generator Loading State & Retry Idempotency Key + Topic Snapshot
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
@@ -448,13 +448,12 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-bold text-primary">Technical Coding Round Management</h3>
               <span
-                className={`px-2 py-0.5 text-[10px] font-black uppercase tracking-wider rounded-full border ${
-                  roundStatus === 'IN_PROGRESS'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 animate-pulse'
-                    : roundStatus === 'PAUSED'
+                className={`px-2 py-0.5 text-[10px] font-black uppercase tracking-wider rounded-full border ${roundStatus === 'IN_PROGRESS'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 animate-pulse'
+                  : roundStatus === 'PAUSED'
                     ? 'bg-amber-50 text-amber-700 border-amber-200'
                     : 'bg-gray-100 text-gray-700 border-gray-200'
-                }`}
+                  }`}
               >
                 {roundStatus}
               </span>
@@ -539,15 +538,14 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
               <span className="text-xs font-bold text-gray-900">Candidate Temporary Access Link</span>
               <span
                 data-testid="interviewer-link-status-badge"
-                className={`px-2 py-0.5 text-[10px] font-bold rounded-full border ${
-                  linkStatus === 'ACTIVE'
-                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
-                    : linkStatus === 'EXPIRED'
+                className={`px-2 py-0.5 text-[10px] font-bold rounded-full border ${linkStatus === 'ACTIVE'
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : linkStatus === 'EXPIRED'
                     ? 'bg-amber-100 text-amber-800 border-amber-200'
                     : linkStatus === 'REVOKED'
-                    ? 'bg-red-100 text-red-800 border-red-200'
-                    : 'bg-gray-100 text-gray-600 border-gray-200'
-                }`}
+                      ? 'bg-red-100 text-red-800 border-red-200'
+                      : 'bg-gray-100 text-gray-600 border-gray-200'
+                  }`}
               >
                 {linkStatus}
               </span>
@@ -616,11 +614,11 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
             <p className="text-[11px] text-slate-600">
               An active link exists, but its raw URL is hidden after navigation for security. Click <strong>Regenerate Link</strong> to create a new copyable URL (this invalidates the previous link).
             </p>
-          ) : (
-            <p className="text-[11px] text-slate-500">
+          ) : null
+            /* <p className="text-[11px] text-slate-500">
               Generate a temporary 75-minute link for the candidate to join the coding workspace.
-            </p>
-          )}
+            </p> */
+          }
         </div>
 
         {/* JD-Derived & Custom Topic Selection */}
@@ -637,9 +635,9 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
                 </span>
               )}
             </div>
-            <span className="text-[11px] text-slate-600">
+            {/* <span className="text-[11px] text-slate-600">
               Each selected topic generates <strong>2 questions</strong> ({selectedTopics.length * 2} selected)
-            </span>
+            </span> */}
           </div>
 
           {(() => {
@@ -647,15 +645,15 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
               techConfig?.topic_details && techConfig.topic_details.length > 0
                 ? techConfig.topic_details
                 : (techConfig?.topics || []).map((t) => {
-                    const isQ = (techConfig?.query_languages || []).includes(t);
-                    return {
-                      id: t,
-                      label: t,
-                      category: isQ ? 'query_generalized' : 'programming_language',
-                      source: 'jd_derived',
-                      response_format: isQ ? 'query' : 'code',
-                    };
-                  });
+                  const isQ = (techConfig?.query_languages || []).includes(t);
+                  return {
+                    id: t,
+                    label: t,
+                    category: isQ ? 'query_generalized' : 'programming_language',
+                    source: 'jd_derived',
+                    response_format: isQ ? 'query' : 'code',
+                  };
+                });
 
             return topicDescriptors.length > 0 ? (
               <div className="flex flex-wrap gap-2">
@@ -670,11 +668,10 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
                   return (
                     <label
                       key={td.id}
-                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
-                        checked
-                          ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-semibold'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      } ${isGenerating ? 'opacity-60 cursor-not-allowed' : ''}`}
+                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${checked
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-semibold'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        } ${isGenerating ? 'opacity-60 cursor-not-allowed' : ''}`}
                     >
                       <input
                         type="checkbox"
@@ -687,32 +684,29 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
                       <span>{td.label || td.id}</span>
                       <span
                         data-testid={`topic-source-${td.id}`}
-                        className={`px-1.5 py-0.5 text-[9px] font-bold uppercase rounded ${
-                          isCustom
-                            ? 'bg-purple-100 text-purple-800'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
+                        className={`px-1.5 py-0.5 text-[9px] font-bold uppercase rounded ${isCustom
+                          ? 'bg-purple-100 text-purple-800'
+                          : 'bg-slate-100 text-slate-600'
+                          }`}
                       >
                         {isCustom ? 'Custom' : 'JD'}
                       </span>
                       <span
-                        className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${
-                          isQuery
-                            ? 'bg-amber-100 text-amber-800'
-                            : isDesignOrDomain
-                              ? 'bg-sky-100 text-sky-800'
-                              : isSubmitOnly
-                                ? 'bg-slate-100 text-slate-700'
-                                : 'bg-emerald-100 text-emerald-800'
-                        }`}
+                        className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${isQuery
+                          ? 'bg-amber-100 text-amber-800'
+                          : isDesignOrDomain
+                            ? 'bg-sky-100 text-sky-800'
+                            : isSubmitOnly
+                              ? 'bg-slate-100 text-slate-700'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
                       >
                         {isQuery
                           ? 'Query'
                           : isDesignOrDomain
                             ? 'Design'
-                            : isSubmitOnly
-                              ? 'Submit Only'
-                              : 'Coding'}
+
+                            : 'Coding'}
                       </span>
                     </label>
                   );
@@ -787,7 +781,7 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
         </div>
       )}
 
-      {/* AI Next Question Recommendation Advisory Box */}
+      {/* AI Next Question Recommendation Advisory Box (commented out)
       {recommendation && recommendation.recommended_question_id && (
         <div className="mx-4 mt-4 p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
@@ -819,6 +813,7 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
           </div>
         </div>
       )}
+      */}
 
       {/* Question Table / List */}
       <div className="p-4">
@@ -856,7 +851,7 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
           <div className="space-y-3">
             <div className="flex items-center justify-between text-xs text-muted-gray font-semibold px-2">
               <span>{questions.length} Question(s) Prepared</span>
-              <span className="text-[11px] text-gray-400">Drag or use arrows to change sequence</span>
+              {/* <span className="text-[11px] text-gray-400">Drag or use arrows to change sequence</span> */}
             </div>
 
             <div className="divide-y divide-gray-100 bg-white rounded-xl border border-border-gray shadow-xs overflow-hidden">
@@ -868,9 +863,8 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
                 return (
                   <div
                     key={q.id}
-                    className={`p-4 transition-colors flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
-                      isPub ? 'bg-emerald-50/50' : isSuperseded ? 'bg-amber-50/20' : 'hover:bg-slate-50/70'
-                    }`}
+                    className={`p-4 transition-colors flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${isPub ? 'bg-emerald-50/50' : isSuperseded ? 'bg-amber-50/20' : 'hover:bg-slate-50/70'
+                      }`}
                   >
                     {/* Left: Sequence + Title + Status */}
                     <div className="flex items-start gap-3 flex-1 min-w-0">
@@ -901,19 +895,18 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
 
                           {/* Status Badge */}
                           <span
-                            className={`px-2 py-0.5 text-[9px] font-extrabold uppercase rounded-full border ${
-                              isPub
-                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                : isApproved
+                            className={`px-2 py-0.5 text-[9px] font-extrabold uppercase rounded-full border ${isPub
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : isApproved
                                 ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
                                 : isSuperseded
-                                ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                : q.status === 'COMPLETED'
-                                ? 'bg-teal-100 text-teal-800 border-teal-300'
-                                : q.status === 'GENERATED'
-                                ? 'bg-sky-100 text-sky-800 border-sky-200'
-                                : 'bg-gray-100 text-gray-700 border-gray-200'
-                            }`}
+                                  ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                  : q.status === 'COMPLETED'
+                                    ? 'bg-teal-100 text-teal-800 border-teal-300'
+                                    : q.status === 'GENERATED'
+                                      ? 'bg-sky-100 text-sky-800 border-sky-200'
+                                      : 'bg-gray-100 text-gray-700 border-gray-200'
+                              }`}
                           >
                             {q.status}
                           </span>
