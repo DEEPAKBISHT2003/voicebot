@@ -3,7 +3,15 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as zod from 'zod';
-import { Video, AlertCircle, Sparkles, ChevronDown, ChevronUp, ArrowRight } from 'lucide-react';
+import {
+  Video,
+  AlertCircle,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  ArrowRight,
+  Code2,
+} from 'lucide-react';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 import { Input } from '../components/Input';
@@ -34,6 +42,7 @@ const schema = zod.object({
   jd: zod.string().min(10, 'Job description must be at least 10 characters.'),
   resume: zod.string().min(10, 'Resume text is required (upload a file or paste text below).'),
   custom_prompt: zod.string().optional(),
+  technical_coding_enabled: zod.boolean().optional(),
 });
 
 type FormData = zod.infer<typeof schema>;
@@ -81,6 +90,7 @@ export const MeetingObserver: React.FC = () => {
       jd: '',
       resume: '',
       custom_prompt: DEFAULT_COPILOT_PROMPT,
+      technical_coding_enabled: false,
     },
   });
 
@@ -164,13 +174,16 @@ export const MeetingObserver: React.FC = () => {
 
     try {
       // 1. Initialize Copilot session
-      const copilotResponse = await startCopilot({
+      const startPayload: any = {
         jd: data.jd,
         resume: data.resume || '',
         custom_prompt: data.custom_prompt || DEFAULT_COPILOT_PROMPT,
         interviewer: data.interviewer?.trim() || undefined,
         candidate_name: data.candidate_name.trim(),
-      });
+        technical_coding_enabled: Boolean(data.technical_coding_enabled),
+      };
+
+      const copilotResponse = await startCopilot(startPayload);
 
       // Save session hint for client recovery
       try {
@@ -348,6 +361,40 @@ export const MeetingObserver: React.FC = () => {
             error={errors.resume?.message}
             {...register('resume')}
           />
+
+          {/* Technical Coding Round Configuration Section */}
+          <div className="border border-indigo-100 rounded-xl bg-indigo-50/30 p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-lg bg-indigo-100 text-indigo-700">
+                  <Code2 className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="technical_coding_enabled" className="text-sm font-bold text-gray-900 cursor-pointer">
+                      Technical Coding Round
+                    </label>
+                    <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
+                      Module
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-gray mt-0.5">
+                    Enable a browser-based live coding round with automated test execution & AI evaluation.
+                  </p>
+                </div>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  id="technical_coding_enabled"
+                  data-testid="technical-coding-toggle"
+                  className="sr-only peer"
+                  {...register('technical_coding_enabled')}
+                />
+                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+              </label>
+            </div>
+          </div>
 
           {/* Advanced Observer Directives Collapsible */}
           <div className="border border-border-gray/60 rounded-lg p-4 bg-secondary/30">

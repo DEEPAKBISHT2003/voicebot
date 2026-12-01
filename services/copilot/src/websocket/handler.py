@@ -132,7 +132,8 @@ async def websocket_endpoint(
                 "is_active": False if is_completed else True,
                 "final_report": final_report,
                 "dashboard_websockets": set(),
-                "speaker_map": {}
+                "speaker_map": {},
+                "technical_coding_enabled": db_session.get("technical_coding_enabled", False),
             }
         except Exception:
             engine = CopilotSessionEngine(session_id, repo, [], jd="", resume="")
@@ -469,6 +470,14 @@ async def websocket_endpoint(
         sess["native_caption_websockets"].add(websocket)
         logger.info(f"[CopilotWS] Native captions client connected (session={session_id})")
         await _safe_record_start(repo, session_id)
+
+        # Idempotently verify/create technical coding session if enabled
+        if sess.get("technical_coding_enabled"):
+            try:
+                from services.copilot.src.technical_coding.session_service import TechnicalSessionService
+                asyncio.create_task(TechnicalSessionService.create_or_get_technical_session(session_id))
+            except Exception as tech_err:
+                logger.debug(f"[TechnicalCoding] Notice verifying technical session on bot join: {tech_err}")
 
         # Phase 2S: Trigger initial suggestions if not already initiated
         if sess.get("engine"):

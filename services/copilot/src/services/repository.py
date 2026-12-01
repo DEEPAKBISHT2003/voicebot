@@ -22,6 +22,8 @@ class CopilotRepository:
         organizer_email: Optional[str] = None,
         interviewer: Optional[str] = None,
         candidate_name: Optional[str] = None,
+        technical_coding: Optional[Any] = None,
+        technical_coding_enabled: bool = False,
     ) -> str:
         # Use provided session_id or generate a new one
         if session_id:
@@ -41,6 +43,14 @@ class CopilotRepository:
         with open(os.path.join(session_dir, "resume.txt"), "w", encoding="utf-8") as f:
             f.write(resume)
             
+        # Determine technical coding status
+        is_tech_enabled = bool(technical_coding_enabled)
+        if not is_tech_enabled and technical_coding:
+            if hasattr(technical_coding, "enabled"):
+                is_tech_enabled = bool(technical_coding.enabled)
+            elif isinstance(technical_coding, dict):
+                is_tech_enabled = bool(technical_coding.get("enabled", False))
+
         # Save session metadata in database (skip if already exists)
         clean_interviewer = interviewer if interviewer and interviewer not in ("Appz Meeting Observer", "Mia", "Mia (AI)", "Appz Interviewer") else None
         existing = await CopilotSessionModel.get_or_none(session_id=sid_uuid)
@@ -54,7 +64,8 @@ class CopilotRepository:
                 jd=jd,
                 resume=resume,
                 custom_prompt=custom_prompt,
-                transcript=[]
+                transcript=[],
+                technical_coding_enabled=is_tech_enabled,
             )
         else:
             update_data = {}
@@ -64,8 +75,22 @@ class CopilotRepository:
                 update_data["organizer_email"] = organizer_email
             if candidate_name and not getattr(existing, "candidate_name", None):
                 update_data["candidate_name"] = candidate_name
+            if is_tech_enabled and not getattr(existing, "technical_coding_enabled", False):
+                update_data["technical_coding_enabled"] = True
             if update_data:
                 await CopilotSessionModel.filter(session_id=sid_uuid).update(**update_data)
+
+        # Idempotently initialize Technical Coding Session if enabled
+        if is_tech_enabled:
+            try:
+                from services.copilot.src.technical_coding.session_service import TechnicalSessionService
+                await TechnicalSessionService.create_or_get_technical_session(
+                    copilot_session_id=sid_uuid,
+                    config=technical_coding
+                )
+            except Exception as tech_err:
+                logger.error(f"[TechnicalCoding] Failed to initialize technical coding session for {sid_uuid}: {tech_err}")
+
         return str(sid_uuid)
 
     async def save_session(self, session_id: str, data: dict) -> None:
@@ -182,6 +207,19 @@ class CopilotRepository:
         if not session:
             raise FileNotFoundError(f"Copilot record not found for session: {session_id}")
         is_service_off = os.path.exists(os.path.join("interviews", str(sid_uuid), "service_off.flag")) or os.path.exists(os.path.join(self.directory, str(sid_uuid), "service_off.flag"))
+
+        # Phase 2.3.1: Check if technical coding in final_report needs refresh from background evaluation
+        if session.final_report and isinstance(session.final_report, dict):
+            try:
+                from services.copilot.src.technical_coding.report_service import TechnicalCodingReportService
+                refreshed_rep, rep_updated = await TechnicalCodingReportService.refresh_report_technical_coding(
+                    session.session_id, session.final_report
+                )
+                if rep_updated:
+                    session.final_report = refreshed_rep
+                    await CopilotSessionModel.filter(session_id=sid_uuid).update(final_report=refreshed_rep)
+            except Exception as tc_sync_err:
+                logger.debug(f"[Repository] Notice refreshing technical coding for report {session_id}: {tc_sync_err}")
 
         # Phase 2S: Load persisted initial suggestions if available
         initial_suggestions = []
@@ -317,6 +355,7 @@ class CopilotRepository:
             "scenario_questions": scenario_questions,
             "verification_questions": verification_questions,
             "compact_profile": compact_profile,
+            "technical_coding_enabled": getattr(session, "technical_coding_enabled", False),
             "service_off": is_service_off
         }
 

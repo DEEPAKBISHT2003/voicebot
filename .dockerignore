@@ -11,57 +11,111 @@
 .env
 .env.*
 !.env.example
+frontend-new/.env
+frontend-new/.env.*
+!frontend-new/.env.example
 *.pem
 *.key
+*.cert
+*.crt
+*.pfx
+*.p12
 
 # ─── Python Virtual Environments & Cache ───────────────────
 .venv/
 venv/
 env/
 ENV/
+.python-version
 __pycache__/
+*.py[cod]
 *.pyc
 *.pyo
 *.pyd
 .pytest_cache/
 .mypy_cache/
-db.sqlite3*
-interviews/
-.env
-.git/
-.gemini/
-scratch/
-frontend-new/node_modules/
-frontend-new/dist/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# ─── Frontend & Node.js (Built via separate Dockerfile) ────
+frontend-new/
+node_modules/
+.eslintcache
+*.tsbuildinfo
 
 # ─── Runtime Data, Session Storage & Media ─────────────────
 interviews/
 storage/
+**/storage/
 logs/
 *.log
-*.png
-*.jpg
-*.jpeg
+temp/
+tmp/
 *.wav
 *.mp3
 *.pcm
-temp/
-tmp/
+*.png
+*.jpg
+*.jpeg
+*.webm
+*.webp
+*.flac
+*.m4a
+*.ogg
+.tempmediaStorage/
+.user_uploaded/
 
 # ─── Database & Docker Volumes ─────────────────────────────
 *.db
+*.sqlite
 *.sqlite3*
+db.sqlite3*
 postgres_data/
 
-# ─── IDE & AI Agent Workspace Files ────────────────────────
+# ─── Tests & Coverage (Not Needed in Production Image) ─────
+tests/
+test-results/
+playwright-report/
+ms-playwright/
+blob-report/
+.playwright/
+.cache/
+teams_bot_profile/
+htmlcov/
+coverage.xml
+coverage/
+.coverage
+.coverage.*
+*.cover
+
+# ─── Documentation & Project Metadata ──────────────────────
+docs/
+docss/
+docss.zip
+*.md
+!README.md
+packages/
+
+# ─── IDE, OS & AI Agent Workspace Files ────────────────────
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+ehthumbs.db
+.agents/
+.dev-agent/
 .kiro/
 aidlc/
+AGENTS.md
 .gemini/
 scratch/
-docss/
-docss.zip
-AGENTS.md
+scratch_*.py
+scripts/test_*
+scripts/capture_*
+scripts/check_*
+scripts/cleanup_*
+scripts/compile_*
+scripts/inspect_*
+scripts/live_*

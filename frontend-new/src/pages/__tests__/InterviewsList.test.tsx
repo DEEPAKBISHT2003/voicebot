@@ -7,6 +7,18 @@ import * as interviewApi from '../../api/interview';
 import type { InterviewSession } from '../../types';
 
 // Mock AuthContext
+const { mockAuth } = vi.hoisted(() => ({
+  mockAuth: {
+    user: { id: 'test-admin-id', email: 'admin@voicebot.com', role: 'ADMIN', name: 'Admin User' } as {
+      id: string;
+      email: string;
+      role: string;
+      name: string;
+    } | null,
+    isAuthenticated: true,
+  },
+}));
+
 vi.mock('../../context/AuthContext', () => ({
   useAuth: () => ({
     user: { id: 'test-admin-id', email: 'admin@voicebot.com', role: 'ADMIN', name: 'Admin User' },
@@ -612,6 +624,63 @@ describe('InterviewsList Component - Live Status & Actions Restriction', () => {
     // 2. Buttons should be present
     expect(screen.getByRole('button', { name: /view/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /results/i })).toBeInTheDocument();
+  });
+});
+
+describe('InterviewsList Header Badges', () => {
+  let queryClient: QueryClient;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAuth.user = { id: 'test-admin-id', email: 'admin@voicebot.com', role: 'ADMIN', name: 'Admin User' };
+    mockAuth.isAuthenticated = true;
+    queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+      },
+    });
+  });
+
+  const renderComponent = () => {
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <InterviewsList />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+  };
+
+  it('does not render "Admin View (All Meetings)" badge for admin user', async () => {
+    vi.mocked(interviewApi.listInterviews).mockResolvedValue({
+      items: [],
+      page: 1,
+      limit: 20,
+      total: 0,
+      total_pages: 0,
+    });
+
+    renderComponent();
+
+    expect(screen.getByText('Interviews & Meetings Directory')).toBeInTheDocument();
+    expect(screen.queryByText('Admin View (All Meetings)')).toBeNull();
+  });
+
+  it('renders "My Organized Meetings" badge and not "Admin View (All Meetings)" for non-admin user', async () => {
+    mockAuth.user = { id: 'test-user-id', email: 'user@voicebot.com', role: 'MEMBER', name: 'Non-Admin User' };
+    vi.mocked(interviewApi.listInterviews).mockResolvedValue({
+      items: [],
+      page: 1,
+      limit: 20,
+      total: 0,
+      total_pages: 0,
+    });
+
+    renderComponent();
+
+    expect(screen.getByText('Interviews & Meetings Directory')).toBeInTheDocument();
+    expect(screen.getByText('My Organized Meetings')).toBeInTheDocument();
+    expect(screen.queryByText('Admin View (All Meetings)')).toBeNull();
   });
 });
 

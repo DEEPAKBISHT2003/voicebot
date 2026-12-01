@@ -63,7 +63,11 @@ class FinalEvaluationService:
         self.api_key = api_key or Settings.DEEPSEEK_API_KEY
         self.model = model or Settings.DEEPSEEK_MODEL
         self.base_url = base_url or Settings.DEEPSEEK_BASE_URL
-        self.client = client or AsyncOpenAI(api_key=self.api_key, base_url=self.base_url)
+        self.client = client or AsyncOpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=Settings.FINAL_EVAL_LEGACY_TIMEOUT
+        )
 
     def format_interview_evidence(
         self,
@@ -133,7 +137,8 @@ class FinalEvaluationService:
         confirmed_qa_pairs: Optional[List[Dict[str, Any]]] = None,
         custom_prompt: str = "",
         session_id: Optional[Union[str, uuid.UUID]] = None,
-        stage: str = "final_evaluation"
+        stage: str = "final_evaluation",
+        timeout: Optional[float] = None
     ) -> Optional[Dict[str, Any]]:
         """
         Public entry point for Final Evaluation synthesis.
@@ -141,6 +146,7 @@ class FinalEvaluationService:
 
         Returns structured FinalEvaluationReport dict, or None on failure.
         """
+        actual_timeout = float(timeout) if timeout is not None else Settings.FINAL_EVAL_LEGACY_TIMEOUT
         confirmed_qa_pairs = list(confirmed_qa_pairs) if confirmed_qa_pairs else []
         evidence_text = self.format_interview_evidence(transcript, confirmed_qa_pairs)
 
@@ -276,9 +282,10 @@ Output a single JSON object with EXACTLY this top-level schema:
                     self.client.chat.completions.create(
                         messages=messages,
                         model=self.model,
-                        response_format={"type": "json_object"}
+                        response_format={"type": "json_object"},
+                        timeout=actual_timeout
                     ),
-                    timeout=45.0
+                    timeout=actual_timeout
                 )
                 duration_ms = int((time.monotonic() - t0) * 1000)
 
@@ -318,7 +325,7 @@ Output a single JSON object with EXACTLY this top-level schema:
                     return None
 
             except asyncio.TimeoutError:
-                logger.error(f"[FinalEvaluationService] LLM call timed out after 45.0 seconds on attempt {attempt + 1}.")
+                logger.error(f"[FinalEvaluationService] LLM call timed out after {actual_timeout} seconds on attempt {attempt + 1}.")
                 return None
             except Exception as e:
                 logger.error(f"[FinalEvaluationService] Unexpected error during interview evaluation on attempt {attempt + 1}: {e}")

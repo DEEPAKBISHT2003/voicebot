@@ -19,12 +19,15 @@ import {
   Pin,
   Download,
   Loader2,
+  Code,
   Users
 } from 'lucide-react';
 import { useCopilotAudio, getTranscriptEntryKey, type CopilotTranscriptEntry } from '../hooks/useCopilotAudio';
 import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
 import { ParticipantsPanel } from '../components/ParticipantsPanel';
-import { serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf } from '../../api/copilot';
+import { TechnicalCodingInterviewerPanel } from '../components/TechnicalCodingInterviewerPanel';
+import { TechnicalCodingReportSection } from '../components/TechnicalCodingReportSection';
+import { serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf, getCandidateLinkStatus } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
 import { useAuth } from '../../context/AuthContext';
 
@@ -110,6 +113,8 @@ export const CopilotSession: React.FC = () => {
   }, [isMuted, volume]);
 
   const [isCompletedSession, setIsCompletedSession] = useState<boolean>(false);
+  const [technicalCodingEnabled, setTechnicalCodingEnabled] = useState<boolean>(false);
+  const [isTechnicalCodingExpanded, setIsTechnicalCodingExpanded] = useState<boolean>(true);
 
   // Initial session inspection: detect completed status from PostgreSQL before connecting WebSocket
   useEffect(() => {
@@ -127,6 +132,16 @@ export const CopilotSession: React.FC = () => {
         updateState(res);
         if (res.final_report && res.final_report.is_finalized === true) {
           setFinalReport(res.final_report);
+        }
+        if (res.technical_coding_enabled !== undefined) {
+          setTechnicalCodingEnabled(Boolean(res.technical_coding_enabled));
+        } else {
+          try {
+            const linkStatus = await getCandidateLinkStatus(id);
+            if (linkStatus && linkStatus.status !== 'NOT_CONFIGURED') {
+              setTechnicalCodingEnabled(true);
+            }
+          } catch { }
         }
         const active = (res as any).is_active;
         const serviceOff = Boolean(
@@ -160,7 +175,7 @@ export const CopilotSession: React.FC = () => {
         if (hasReport) {
           try {
             localStorage.removeItem(storageKey);
-          } catch {}
+          } catch { }
           setIsCompletedSession(true);
           setIsSimulationFinished(true);
           setIsGeneratingReport(false);
@@ -174,7 +189,7 @@ export const CopilotSession: React.FC = () => {
         } else if (active === false) {
           try {
             localStorage.removeItem(storageKey);
-          } catch {}
+          } catch { }
           setIsCompletedSession(true);
           stopConnection();
         } else {
@@ -335,6 +350,9 @@ export const CopilotSession: React.FC = () => {
         const res = await getCopilotStatus(id);
         if (res) {
           updateState(res);
+          if (res.technical_coding_enabled !== undefined) {
+            setTechnicalCodingEnabled(Boolean(res.technical_coding_enabled));
+          }
           if (res.final_report && res.final_report.is_finalized === true) {
             setFinalReport(res.final_report);
           }
@@ -444,7 +462,7 @@ export const CopilotSession: React.FC = () => {
     stopConnection();
     try {
       localStorage.removeItem(storageKey);
-    } catch {}
+    } catch { }
     navigate('/');
   };
 
@@ -559,13 +577,12 @@ export const CopilotSession: React.FC = () => {
                 }}
                 disabled={!isViewResultsEnabled}
                 title={getFinalResultsTooltip()}
-                className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg shadow-md transition-all border ${
-                  !isViewResultsEnabled
+                className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg shadow-md transition-all border ${!isViewResultsEnabled
                     ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed shadow-none'
                     : isSimulationFinished
-                    ? 'bg-green-600 hover:bg-green-700 text-white border-green-700 cursor-pointer animate-bounce'
-                    : 'bg-primary hover:bg-primary/90 text-white border-primary cursor-pointer'
-                }`}
+                      ? 'bg-green-600 hover:bg-green-700 text-white border-green-700 cursor-pointer animate-bounce'
+                      : 'bg-primary hover:bg-primary/90 text-white border-primary cursor-pointer'
+                  }`}
               >
                 {isCompiling ? (
                   <>
@@ -593,15 +610,14 @@ export const CopilotSession: React.FC = () => {
                 </div>
               ) : (
                 <div className="flex items-center gap-2 px-3 py-1.5 bg-white rounded-lg border border-border-gray shadow-xs">
-                  <span className={`h-2.5 w-2.5 rounded-full ${
-                    readiness.interviewReady
+                  <span className={`h-2.5 w-2.5 rounded-full ${readiness.interviewReady
                       ? 'bg-green-500 animate-pulse'
                       : status === 'connected'
-                      ? 'bg-blue-500 animate-pulse'
-                      : status === 'connecting'
-                      ? 'bg-amber-500 animate-pulse'
-                      : 'bg-muted-gray'
-                  }`} />
+                        ? 'bg-blue-500 animate-pulse'
+                        : status === 'connecting'
+                          ? 'bg-amber-500 animate-pulse'
+                          : 'bg-muted-gray'
+                    }`} />
                   <span className="text-xs font-bold capitalize text-primary">
                     {readiness.interviewReady
                       ? 'Interview Ready'
@@ -695,8 +711,8 @@ export const CopilotSession: React.FC = () => {
                 <button
                   onClick={() => setIsMuted(!isMuted)}
                   className={`p-2 rounded-lg text-xs font-bold border transition-all flex items-center gap-1.5 ${isMuted
-                      ? 'bg-red-50 text-red-600 border-red-200'
-                      : 'bg-white text-primary border-border-gray hover:bg-secondary'
+                    ? 'bg-red-50 text-red-600 border-red-200'
+                    : 'bg-white text-primary border-border-gray hover:bg-secondary'
                     }`}
                 >
                   {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
@@ -847,11 +863,10 @@ export const CopilotSession: React.FC = () => {
               const renderQuestionCard = (q: (typeof list)[0]) => (
                 <div
                   key={q.id}
-                  className={`bg-white rounded-lg p-3 border text-xs text-primary shadow-sm leading-relaxed flex flex-col gap-2 transition-all ${
-                    q.isPinned
+                  className={`bg-white rounded-lg p-3 border text-xs text-primary shadow-sm leading-relaxed flex flex-col gap-2 transition-all ${q.isPinned
                       ? 'border-amber-400 ring-1 ring-amber-300'
                       : 'border-border-gray/80 hover:border-purple-300'
-                  }`}
+                    }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -869,11 +884,10 @@ export const CopilotSession: React.FC = () => {
                     <button
                       onClick={() => togglePinQuestion(q.id)}
                       title={q.isPinned ? 'Unpin question' : 'Pin question'}
-                      className={`p-1 rounded transition-colors ${
-                        q.isPinned
+                      className={`p-1 rounded transition-colors ${q.isPinned
                           ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
                           : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
-                      }`}
+                        }`}
                     >
                       <Pin className={`h-3.5 w-3.5 ${q.isPinned ? 'fill-amber-500' : ''}`} />
                     </button>
@@ -976,8 +990,8 @@ export const CopilotSession: React.FC = () => {
                               onClick={() => togglePinQuestion(q.id)}
                               title={q.isPinned ? 'Unpin question' : 'Pin question'}
                               className={`p-1 rounded transition-colors ${q.isPinned
-                                  ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
-                                  : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
+                                ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
+                                : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
                                 }`}
                             >
                               <Pin className={`h-3.5 w-3.5 ${q.isPinned ? 'fill-amber-500' : ''}`} />
@@ -1028,8 +1042,8 @@ export const CopilotSession: React.FC = () => {
                               onClick={() => togglePinQuestion(q.id)}
                               title={q.isPinned ? 'Unpin question' : 'Pin question'}
                               className={`p-1 rounded transition-colors ${q.isPinned
-                                  ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
-                                  : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
+                                ? 'text-amber-600 hover:text-amber-800 bg-amber-50'
+                                : 'text-gray-400 hover:text-amber-600 hover:bg-gray-100'
                                 }`}
                             >
                               <Pin className={`h-3.5 w-3.5 ${q.isPinned ? 'fill-amber-500' : ''}`} />
@@ -1047,6 +1061,33 @@ export const CopilotSession: React.FC = () => {
 
           {/* Collapsible Accordion Sections */}
           <div className="space-y-4">
+
+            {/* Accordion 0: TECHNICAL CODING ROUND (Phase 5) */}
+            {technicalCodingEnabled && id && (
+              <div className="bg-secondary rounded-xl border border-indigo-200 shadow-sm overflow-hidden" data-testid="technical-coding-accordion">
+                <button
+                  onClick={() => setIsTechnicalCodingExpanded(!isTechnicalCodingExpanded)}
+                  className="w-full flex items-center justify-between p-4 bg-indigo-50/50 hover:bg-indigo-50 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Code className="h-4 w-4 text-indigo-600" />
+                    <span className="font-bold text-primary text-sm tracking-wide">
+                      TECHNICAL CODING ROUND
+                    </span>
+                    <span className="text-[10px] font-extrabold uppercase bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full border border-indigo-200">
+                      AI Questions & Candidate Controls
+                    </span>
+                  </div>
+                  {isTechnicalCodingExpanded ? <ChevronUp className="h-4 w-4 text-primary" /> : <ChevronDown className="h-4 w-4 text-primary" />}
+                </button>
+
+                {isTechnicalCodingExpanded && (
+                  <div className="p-4 border-t border-indigo-100 bg-white">
+                    <TechnicalCodingInterviewerPanel sessionId={id} />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Accordion 1: LIVE TRANSCRIPT */}
             <div className="bg-secondary rounded-xl border border-border-gray shadow-sm overflow-hidden">
@@ -1428,6 +1469,9 @@ export const CopilotSession: React.FC = () => {
             </div>
           </div>
 
+          {/* Technical Coding Assessment Section */}
+          <TechnicalCodingReportSection technicalCoding={finalReport?.technical_coding} />
+
           {/* Validation Matrix Section */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* JD Skills Coverage Panel */}
@@ -1574,8 +1618,8 @@ export const CopilotSession: React.FC = () => {
                       const hasScore = typeof qa.accuracy_score === 'number';
                       const scoreBadgeColor = hasScore
                         ? (qa.accuracy_score! >= 80
-                            ? 'bg-green-50 text-green-700 border-green-200'
-                            : qa.accuracy_score! >= 60
+                          ? 'bg-green-50 text-green-700 border-green-200'
+                          : qa.accuracy_score! >= 60
                             ? 'bg-amber-50 text-amber-700 border-amber-200'
                             : 'bg-red-50 text-red-700 border-red-200')
                         : 'bg-gray-50 text-muted-gray border-gray-200';
@@ -1661,15 +1705,13 @@ export const CopilotSession: React.FC = () => {
                       {displayName}
                     </span>
 
-                    <div className={`group relative rounded-xl p-3.5 max-w-[90%] border shadow-sm transition-all ${
-                      isCandidate
+                    <div className={`group relative rounded-xl p-3.5 max-w-[90%] border shadow-sm transition-all ${isCandidate
                         ? 'bg-white border-border-gray text-primary'
                         : 'bg-primary text-white border-primary/30'
-                    }`}>
-                      <p className="text-xs leading-relaxed">{msg.text}</p>
-                      <span className={`block text-[9px] mt-1.5 text-right ${
-                        isCandidate ? 'text-muted-gray' : 'text-primary-foreground/75'
                       }`}>
+                      <p className="text-xs leading-relaxed">{msg.text}</p>
+                      <span className={`block text-[9px] mt-1.5 text-right ${isCandidate ? 'text-muted-gray' : 'text-primary-foreground/75'
+                        }`}>
                         {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                       </span>
                     </div>

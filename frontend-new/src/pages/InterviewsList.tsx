@@ -535,11 +535,7 @@ export const InterviewsList: React.FC = () => {
         <div>
           <div className="flex items-center gap-2.5">
             <h1 className="text-xl font-bold text-primary">Interviews & Meetings Directory</h1>
-            {isAdmin ? (
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-800 border border-purple-200">
-                Admin View (All Meetings)
-              </span>
-            ) : (
+            {!isAdmin && (
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 border border-blue-200">
                 My Organized Meetings
               </span>

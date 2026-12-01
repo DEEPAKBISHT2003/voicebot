@@ -156,8 +156,9 @@ class CopilotUsageService:
             "cache_miss_tokens": cache_miss_tokens,
         }
 
+    @classmethod
     async def record_llm_usage(
-        self,
+        cls,
         session_id: Union[str, uuid.UUID],
         stage: str,
         model: str,
@@ -183,7 +184,7 @@ class CopilotUsageService:
             )
             return None
 
-        metrics = self.extract_usage_metrics(usage)
+        metrics = cls.extract_usage_metrics(usage)
 
         # Protect against empty/unpopulated usage metadata (missing tokens)
         if (
@@ -216,7 +217,7 @@ class CopilotUsageService:
             req_dt = req_dt.replace(tzinfo=timezone.utc)
 
         try:
-            cost_usd = self.calculate_cost(
+            cost_usd = cls.calculate_cost(
                 model=model,
                 prompt_tokens=metrics["prompt_tokens"],
                 completion_tokens=metrics["completion_tokens"],
