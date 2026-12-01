@@ -1,6 +1,8 @@
+import uuid
 from decimal import Decimal
 from tortoise.models import Model
 from tortoise import fields
+from tortoise.signals import pre_delete
 
 
 class CopilotSessionModel(Model):
@@ -51,3 +53,61 @@ class CopilotLLMUsageRecordModel(Model):
 
     class Meta:
         table = "copilot_llm_usage_records"
+
+
+VALID_PARTICIPANT_ROLES = ("OWNER", "CO_INTERVIEWER")
+VALID_PARTICIPANT_STATUSES = ("ACTIVE", "REVOKED")
+
+
+class InterviewParticipantModel(Model):
+    """
+    Explicit participant membership for collaborative interview access.
+    Legacy ownership via copilot_sessions.user_id / organizer_email remains valid;
+    this table stores additional CO_INTERVIEWER (or explicit OWNER) memberships.
+    """
+    id = fields.UUIDField(primary_key=True, default=uuid.uuid4)
+    session = fields.ForeignKeyField(
+        "models.CopilotSessionModel",
+        related_name="participants",
+        db_constraint=False,
+        on_delete=fields.CASCADE,
+        index=True,
+    )
+    user = fields.ForeignKeyField(
+        "models.UserModel",
+        related_name="interview_participations",
+        db_constraint=False,
+        on_delete=fields.CASCADE,
+        index=True,
+    )
+    role = fields.CharField(max_length=32, default="CO_INTERVIEWER")
+    status = fields.CharField(max_length=20, default="ACTIVE", index=True)
+    invited_by = fields.UUIDField(null=True)
+    created_at = fields.DatetimeField(auto_now_add=True)
+    updated_at = fields.DatetimeField(auto_now=True)
+    revoked_at = fields.DatetimeField(null=True)
+
+    class Meta:
+        table = "interview_participants"
+        unique_together = (("session", "user"),)
+        indexes = (("user_id", "status"), ("session_id", "status"))
+
+    @classmethod
+    def validate_role(cls, role: str) -> str:
+        normalized = (role or "").strip().upper()
+        if normalized not in VALID_PARTICIPANT_ROLES:
+            raise ValueError(f"Invalid participant role '{role}'. Must be one of {VALID_PARTICIPANT_ROLES}.")
+        return normalized
+
+    @classmethod
+    def validate_status(cls, status_val: str) -> str:
+        normalized = (status_val or "").strip().upper()
+        if normalized not in VALID_PARTICIPANT_STATUSES:
+            raise ValueError(f"Invalid participant status '{status_val}'. Must be one of {VALID_PARTICIPANT_STATUSES}.")
+        return normalized
+
+
+@pre_delete(CopilotSessionModel)
+async def _cascade_delete_session_participants(sender, instance, using_db) -> None:
+    """Explicitly remove participant rows when a CopilotSessionModel is deleted."""
+    await InterviewParticipantModel.filter(session_id=instance.session_id).using_db(using_db).delete()

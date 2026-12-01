@@ -1,13 +1,76 @@
-from typing import List
-from fastapi import APIRouter, HTTPException, Depends, status
+from typing import List, Optional
+from fastapi import APIRouter, HTTPException, Depends, Request, status
 from loguru import logger
+from tortoise.expressions import Q
 
 from services.auth.src.models.user import UserModel
 from services.auth.src.schemas import UserResponse, UserCreateRequest, UserUpdateRequest
 from services.auth.src.security import hash_password, validate_password_strength
-from services.auth.src.deps import require_admin
+from services.auth.src.deps import get_current_user, require_admin
 
 router = APIRouter(prefix="/api/users", tags=["User Management"])
+
+
+@router.get("/directory")
+async def list_user_directory(
+    request: Request,
+    session_id: Optional[str] = None,
+    current_user: UserModel = Depends(get_current_user),
+):
+    """
+    Authenticated user directory for co-interviewer selection.
+    Restricted to ADMIN or interview OWNERs (checked against session_id when provided,
+    or verified ownership of at least one session otherwise).
+    Returns only active USER accounts with minimal safe fields (id, email, name).
+    """
+    is_admin = (str(getattr(current_user, "role", "") or "").upper() == "ADMIN")
+    if not is_admin:
+        if session_id:
+            from services.copilot.src.auth import (
+                SessionPermission,
+                authorize_session_access,
+                resolve_session_record,
+            )
+            app_state = getattr(request.app, "state", None)
+            sess_rec = await resolve_session_record(
+                session_id,
+                active_sessions=getattr(app_state, "copilot_sessions", None) if app_state else None,
+                repo=getattr(app_state, "copilot_repo", None) if app_state else None,
+            )
+            await authorize_session_access(
+                current_user,
+                sess_rec,
+                SessionPermission.MANAGE_PARTICIPANTS,
+                session_id=session_id,
+            )
+        else:
+            from services.copilot.src.models.copilot import CopilotSessionModel, InterviewParticipantModel
+            from services.interview.src.models.interview import InterviewSessionModel
+
+            uid = current_user.id
+            email = (current_user.email or "").strip()
+            owner_filter = Q(user_id=uid) | (Q(organizer_email__iexact=email) if email else Q(user_id=uid))
+            owns_copilot = await CopilotSessionModel.filter(owner_filter).exists()
+            owns_interview = owns_copilot or await InterviewSessionModel.filter(owner_filter).exists()
+            explicit_owner = owns_interview or await InterviewParticipantModel.filter(
+                user_id=uid, role="OWNER", status="ACTIVE", revoked_at__isnull=True
+            ).exists()
+            if not explicit_owner:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only interview owners or administrators can access the user directory.",
+                )
+
+    users = await UserModel.filter(is_active=True, role="USER").order_by("name", "email")
+    return [
+        {
+            "id": str(u.id),
+            "email": u.email,
+            "name": u.name,
+        }
+        for u in users
+        if str(u.id) != str(current_user.id)
+    ]
 
 
 @router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED)

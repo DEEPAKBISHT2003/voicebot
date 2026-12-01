@@ -685,19 +685,36 @@ export const InterviewsList: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-2.5 py-3 whitespace-nowrap">
-                        {session.is_ongoing ? (
-                          <Badge variant="ongoing">ONGOING</Badge>
-                        ) : session.transcript.length > 0 ? (
-                          <Badge variant="success">Completed</Badge>
-                        ) : (
-                          <Badge variant="warning">No Transcript</Badge>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {session.is_ongoing ? (
+                            <Badge variant="ongoing">ONGOING</Badge>
+                          ) : session.transcript.length > 0 ? (
+                            <Badge variant="success">Completed</Badge>
+                          ) : (
+                            <Badge variant="warning">No Transcript</Badge>
+                          )}
+                          {(session.is_shared || session.access_role === 'CO_INTERVIEWER') && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              Shared • Co-Interviewer
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-3 text-right whitespace-nowrap">
                         {session.is_ongoing ? (
-                          <span className="inline-flex items-center text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-md select-none">
-                            Live interview in progress
-                          </span>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <span className="inline-flex items-center text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-md select-none">
+                              Live interview in progress
+                            </span>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              className="px-2.5 py-1 text-xs shrink-0"
+                              onClick={() => navigate(`/copilots/${session.session_id}`)}
+                            >
+                              Join Live
+                            </Button>
+                          </div>
                         ) : (
                           <div className="flex items-center justify-end gap-1.5">
                             <Button

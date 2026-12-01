@@ -13,6 +13,17 @@ from services.copilot.src.services.repository import CopilotRepository
 from services.copilot.src.engine.session import CopilotSessionEngine
 from services.copilot.src.core.config import Settings
 from services.auth.src.deps import get_current_user
+from services.copilot.src.auth import (
+    SessionPermission,
+    authorize_session_access,
+    resolve_session_record,
+    ws_ticket_manager,
+)
+from services.copilot.src.services.participants import (
+    invite_co_interviewer,
+    list_session_participants,
+    revoke_participant,
+)
 from services.copilot.src.services.readiness import compute_readiness
 from services.copilot.src.websocket.handler import stop_native_monitor
 from services.interview.src.api.interviews import is_session_ongoing
@@ -192,19 +203,11 @@ async def stop_copilot(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
-    is_admin = (getattr(current_user, "role", "") == "ADMIN")
-    user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
-    user_email = getattr(current_user, "email", None)
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    if sess_rec is not None:
+        await authorize_session_access(current_user, sess_rec, SessionPermission.STOP_INTERVIEW, session_id=session_id)
 
     if session_id in active_sessions:
-        sess = active_sessions[session_id]
-        sess_uid = str(sess.get("user_id") or "") if sess.get("user_id") else None
-        sess_email = sess.get("organizer_email")
-        if not is_admin:
-            matches_user = bool(user_id_str and sess_uid == user_id_str)
-            matches_email = bool(user_email and sess_email and sess_email.strip().lower() == user_email.strip().lower())
-            if (sess_uid or sess_email) and not (matches_user or matches_email):
-                raise HTTPException(status_code=403, detail="You do not have permission to stop this session.")
 
         # Mark inactive
         active_sessions[session_id]["is_active"] = False
@@ -447,7 +450,7 @@ async def execute_service_off_teardown(
         sess["report_ready"] = False
         sess["report_status"] = "generating"
         sess["report_error"] = None
-        sess["status"] = "Disconnecting..."
+        sess["status"] = "Lobby wait timed out." if (reason and reason.startswith("lobby_timeout")) else "Disconnecting..."
     else:
         active_sessions[session_id] = {
             "service_off": True,
@@ -456,7 +459,7 @@ async def execute_service_off_teardown(
             "report_ready": False,
             "report_status": "generating",
             "report_error": None,
-            "status": "Disconnecting...",
+            "status": "Lobby wait timed out." if (reason and reason.startswith("lobby_timeout")) else "Disconnecting...",
             "transcript": [],
             "dashboard_websockets": set()
         }
@@ -474,7 +477,7 @@ async def execute_service_off_teardown(
 
     # 3. Request Browser Service to execute Service Off (gracefully clicking Leave)
     # Skip if teardown was initiated directly by the browser bot itself (eliminates circular deadlock)
-    is_bot_initiated = bool(reason and (reason.startswith("bot_alone") or reason.startswith("auto_disconnect")))
+    is_bot_initiated = bool(reason and (reason.startswith("bot_alone") or reason.startswith("auto_disconnect") or reason.startswith("lobby_timeout")))
     if not is_bot_initiated:
         browser_url = os.getenv("BROWSER_SERVICE_URL", os.getenv("BROWSER_URL", "http://browser-service:8002"))
         try:
@@ -643,19 +646,9 @@ async def service_off_copilot(
     Dedicated SERVICE OFF endpoint (User / Frontend initiated):
     Invokes the EXACT same teardown path as automatic disconnect.
     """
-    is_admin = (getattr(current_user, "role", "") == "ADMIN")
-    user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
-    user_email = getattr(current_user, "email", None)
-
-    if session_id in active_sessions:
-        sess = active_sessions[session_id]
-        sess_uid = str(sess.get("user_id") or "") if sess.get("user_id") else None
-        sess_email = sess.get("organizer_email")
-        if not is_admin:
-            matches_user = bool(user_id_str and sess_uid == user_id_str)
-            matches_email = bool(user_email and sess_email and sess_email.strip().lower() == user_email.strip().lower())
-            if (sess_uid or sess_email) and not (matches_user or matches_email):
-                raise HTTPException(status_code=403, detail="You do not have permission to disconnect this session.")
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    if sess_rec is not None:
+        await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
 
     logger.info(f"[CopilotServiceOff] Received SERVICE OFF request for session: {session_id}")
     return await execute_service_off_teardown(
@@ -826,6 +819,120 @@ async def get_active_copilot_session(
         logger.error(f"Error querying active copilot session: {e}")
         raise HTTPException(status_code=500, detail="Failed to retrieve active session status.")
 
+@router.post("/{session_id}/ws-ticket")
+async def issue_copilot_ws_ticket(
+    session_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    Issues a short-lived, single-use WebSocket authentication ticket bound to
+    the authenticated user and target session_id.
+    """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.VIEW_INTERVIEW,
+        session_id=session_id,
+    )
+    ticket, ttl = ws_ticket_manager.issue_ticket(
+        user_id=str(current_user.id),
+        session_id=session_id,
+        effective_role=access.effective_role,
+    )
+    return {
+        "ticket": ticket,
+        "expires_in": ttl,
+        "session_id": session_id,
+        "role": access.effective_role,
+    }
+
+
+class InviteParticipantRequest(BaseModel):
+    user_id: str
+
+
+@router.post("/{session_id}/participants")
+async def invite_session_participant(
+    session_id: str,
+    req: InviteParticipantRequest,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    Invite an existing registered USER as CO_INTERVIEWER (or reactivate a REVOKED participant).
+    Restricted to OWNER and ADMIN via SessionPermission.MANAGE_PARTICIPANTS.
+    """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.MANAGE_PARTICIPANTS,
+        session_id=session_id,
+    )
+    return await invite_co_interviewer(
+        session_id=session_id,
+        session_dict=access.session,
+        target_user_id=req.user_id,
+        actor_user=current_user,
+    )
+
+
+@router.get("/{session_id}/participants")
+async def get_session_participants(
+    session_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    List all participants for a session, including effective OWNER.
+    Allowed for OWNER, active CO_INTERVIEWER, and ADMIN via SessionPermission.VIEW_INTERVIEW.
+    """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.VIEW_INTERVIEW,
+        session_id=session_id,
+    )
+    return await list_session_participants(
+        session_id=session_id,
+        session_dict=access.session,
+    )
+
+
+@router.delete("/{session_id}/participants/{participant_id}")
+async def revoke_session_participant(
+    session_id: str,
+    participant_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    Idempotently revoke a CO_INTERVIEWER's access, preserving audit history.
+    Restricted to OWNER and ADMIN via SessionPermission.MANAGE_PARTICIPANTS.
+    """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.MANAGE_PARTICIPANTS,
+        session_id=session_id,
+    )
+    return await revoke_participant(
+        session_id=session_id,
+        session_dict=access.session,
+        participant_id=participant_id,
+        actor_user=current_user,
+        active_sessions=active_sessions,
+    )
+
+
 @router.get("/{session_id}")
 async def get_copilot_session(
     session_id: str,
@@ -834,16 +941,7 @@ async def get_copilot_session(
 ):
     try:
         sess = await repo.load_session(session_id)
-        is_admin = (getattr(current_user, "role", "") == "ADMIN")
-        user_id_str = str(current_user.id) if current_user else None
-        user_email = current_user.email if current_user else None
-        if not is_admin:
-            owner_id = str(sess.get("user_id") or "")
-            owner_email = sess.get("organizer_email")
-            if owner_id and owner_id != user_id_str:
-                raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
-            if owner_email and owner_email.strip().lower() != (user_email or "").strip().lower():
-                raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
+        await authorize_session_access(current_user, sess, SessionPermission.VIEW_INTERVIEW, session_id=session_id)
         return sess
     except HTTPException:
         raise
@@ -865,6 +963,8 @@ async def add_copilot_transcript(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.EDIT_PROMPT, session_id=session_id)
     if session_id in active_sessions:
         engine = active_sessions[session_id]["engine"]
         msg = await engine.add_message(req.speaker, req.text)
@@ -897,6 +997,8 @@ async def update_copilot_prompt(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.EDIT_PROMPT, session_id=session_id)
     if session_id in active_sessions:
         active_sessions[session_id]["custom_prompt"] = req.custom_prompt
         try:
@@ -927,6 +1029,8 @@ async def get_copilot_status(
         _uuid.UUID(session_id)
     except ValueError:
         raise HTTPException(status_code=404, detail=f"Invalid session id: {session_id}")
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(current_user, sess_rec, SessionPermission.VIEW_INTERVIEW, session_id=session_id)
     if session_id in active_sessions:
         sess = active_sessions[session_id]
         engine = sess.get("engine")
@@ -1004,6 +1108,7 @@ async def get_copilot_status(
 
         return {
             "session_id": session_id,
+            "access_role": access.effective_role,
             "is_active": is_act,
             "service_off": sess.get("service_off", False),
             "status": status_text,
@@ -1066,6 +1171,7 @@ async def get_copilot_status(
 
             return {
                 "session_id": session_id,
+                "access_role": access.effective_role,
                 "is_active": False,
                 "service_off": is_service_off,
                 "status": status_text,
@@ -1097,6 +1203,7 @@ async def get_copilot_status(
             readiness = compute_readiness({})
             return {
                 "session_id": session_id,
+                "access_role": access.effective_role,
                 "is_active": False,
                 "status": "Copilot session initializing...",
                 "session_state": "CONNECTED",
@@ -2295,6 +2402,8 @@ async def finalize_copilot_report(
     repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
     # 1. Always check PostgreSQL first for an already persisted final_report
     db_session = None
     try:
@@ -2430,12 +2539,15 @@ async def join_meeting(
     session_id: str,
     req: JoinMeetingRequest,
     active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
     """
     Spawns the Playwright Teams Bot from the Copilot Service.
     The bot joins the Teams meeting and streams audio to the copilot WebSocket.
     """
+    sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
     import os
     import sys
     import subprocess
@@ -2444,7 +2556,7 @@ async def join_meeting(
 
     browser_url = os.getenv("BROWSER_SERVICE_URL", os.getenv("BROWSER_URL", "http://browser-service:8002"))
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
                 f"{browser_url}/join-meeting",
                 json={
@@ -2457,75 +2569,24 @@ async def join_meeting(
             if resp.status_code == 200:
                 logger.info(f"[TeamsBot] Successfully delegated bot spawning to browser-service at {browser_url}")
                 return resp.json()
+            else:
+                logger.error(f"[TeamsBot] Browser service at {browser_url} returned error status {resp.status_code}: {resp.text}")
+                if session_id in active_sessions:
+                    active_sessions[session_id]["status"] = f"Failed to join meeting: browser-service error ({resp.status_code})"
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Browser service returned error {resp.status_code}: {resp.text}"
+                )
+    except HTTPException:
+        raise
     except Exception as err:
-        logger.warning(f"[TeamsBot] Could not contact browser-service at {browser_url} ({err}). Falling back to local subprocess...")
-
-    python_exe = os.path.abspath(sys.executable)
-    script_path = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "browser", "src", "pipeline", "teams_bot.py")
-    )
-    workspace_root = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "..")
-    )
-
-    logger.info(f"[TeamsBot] python_exe  : {python_exe}")
-    logger.info(f"[TeamsBot] script_path : {script_path}")
-    logger.info(f"[TeamsBot] cwd         : {workspace_root}")
-
-    if not os.path.exists(script_path):
-        logger.error(f"[TeamsBot] Script not found at: {script_path}")
-        raise HTTPException(status_code=500, detail=f"teams_bot.py not found at {script_path}")
-
-    try:
-        env = os.environ.copy()
-        env["BOT_ROLE"] = req.bot_role
-        env["BOT_DISPLAY_NAME"] = req.bot_name
-
-        process = subprocess.Popen(
-            [python_exe, script_path, req.meeting_url, session_id],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,  # Merge stderr into stdout for real-time interleaved logs
-            cwd=workspace_root,
-            bufsize=1,  # Line-buffered
-            env=env,
-        )
-        logger.info(f"[TeamsBot] Subprocess spawned with PID: {process.pid}")
-
+        logger.error(f"[TeamsBot] Could not contact browser-service at {browser_url} ({err}). Browser service is unavailable.")
         if session_id in active_sessions:
-            existing_proc = active_sessions[session_id].get("bot_process")
-            if existing_proc and existing_proc.poll() is None:
-                try:
-                    existing_proc.terminate()
-                except Exception:
-                    pass
-            active_sessions[session_id]["bot_process"] = process
-
-        def _stream_logs():
-            """Stream bot logs line by line in real-time as they are produced."""
-            try:
-                for line in iter(process.stdout.readline, b''):
-                    decoded = line.decode("utf-8", errors="replace").strip()
-                    if decoded:
-                        logger.info(f"[TeamsBot] {decoded}")
-                        if any(term in decoded for term in ("IN_MEETING", "Meeting admission confirmed", "Real in-meeting state", "Pre-join name input submitted", "Clicking Join now", "Live Captions successfully enabled")):
-                            if session_id in active_sessions:
-                                active_sessions[session_id]["bot_joined"] = True
-                process.stdout.close()
-                process.wait()
-                logger.info(f"[TeamsBot] Bot process exited with code: {process.returncode}")
-            except Exception as e:
-                logger.warning(f"[TeamsBot] Log streaming error: {e}")
-
-        t = threading.Thread(target=_stream_logs, daemon=True)
-        t.start()
-
-        return {"status": "bot_spawned", "pid": process.pid, "session_id": session_id}
-
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=500, detail=f"Executable not found: {e}")
-    except Exception as e:
-        logger.error(f"[TeamsBot] Failed to spawn: {type(e).__name__}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+            active_sessions[session_id]["status"] = "Failed to join meeting: browser-service unavailable"
+        raise HTTPException(
+            status_code=503,
+            detail=f"Browser service is unavailable at {browser_url} ({err}). Cannot join meeting."
+        )
 
 
 class NativeCaptionEventRequest(BaseModel):

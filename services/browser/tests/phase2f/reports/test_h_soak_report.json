@@ -1,0 +1,170 @@
+{
+  "summary": {
+    "test_id": "phase2f-test",
+    "duration_seconds": 6.32,
+    "sample_count": 3,
+    "warm_latency_stats": {
+      "count": 3,
+      "mean": 0.445,
+      "p50": 0.428,
+      "p95": 0.495,
+      "p99": 0.495,
+      "min": 0.411,
+      "max": 0.495
+    },
+    "cold_latency_stats": {
+      "count": 0,
+      "mean": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "memory_growth_slope_mb_per_min": 0.0,
+    "peak_worker_python_rss_mb": 0.0,
+    "peak_chromium_rss_mb": 0.0,
+    "provisional_alerts_count": 0,
+    "provisional_alerts": []
+  },
+  "samples": [
+    {
+      "timestamp": 1795694435.7099063,
+      "elapsed_seconds": 0.41,
+      "manager_state": "READY",
+      "active_sessions": 1,
+      "reserved_sessions": 0,
+      "queue_depth": 0,
+      "total_workers": 2,
+      "total_worker_python_rss_mb": 0.0,
+      "total_worker_python_private_mb": 0.0,
+      "total_chromium_rss_mb": 0.0,
+      "host_available_memory_mb": 4256.11,
+      "workers": [
+        {
+          "worker_id": "worker-soak-1",
+          "generation": 1,
+          "state": "READY",
+          "pid": 8001,
+          "active_sessions": 0,
+          "reserved_sessions": 0,
+          "python_rss_mb": 0.0,
+          "python_private_mb": 0.0,
+          "chromium_rss_mb": 0.0,
+          "chromium_child_pids": []
+        },
+        {
+          "worker_id": "worker-soak-2",
+          "generation": 1,
+          "state": "READY",
+          "pid": 8002,
+          "active_sessions": 0,
+          "reserved_sessions": 0,
+          "python_rss_mb": 0.0,
+          "python_private_mb": 0.0,
+          "chromium_rss_mb": 0.0,
+          "chromium_child_pids": []
+        }
+      ]
+    },
+    {
+      "timestamp": 1795694438.1034563,
+      "elapsed_seconds": 2.81,
+      "manager_state": "READY",
+      "active_sessions": 1,
+      "reserved_sessions": 0,
+      "queue_depth": 0,
+      "total_workers": 2,
+      "total_worker_python_rss_mb": 0.0,
+      "total_worker_python_private_mb": 0.0,
+      "total_chromium_rss_mb": 0.0,
+      "host_available_memory_mb": 4268.84,
+      "workers": [
+        {
+          "worker_id": "worker-soak-1",
+          "generation": 1,
+          "state": "READY",
+          "pid": 8001,
+          "active_sessions": 0,
+          "reserved_sessions": 0,
+          "python_rss_mb": 0.0,
+          "python_private_mb": 0.0,
+          "chromium_rss_mb": 0.0,
+          "chromium_child_pids": []
+        },
+        {
+          "worker_id": "worker-soak-2",
+          "generation": 1,
+          "state": "READY",
+          "pid": 8002,
+          "active_sessions": 0,
+          "reserved_sessions": 0,
+          "python_rss_mb": 0.0,
+          "python_private_mb": 0.0,
+          "chromium_rss_mb": 0.0,
+          "chromium_child_pids": []
+        }
+      ]
+    },
+    {
+      "timestamp": 1795694440.0779219,
+      "elapsed_seconds": 4.78,
+      "manager_state": "READY",
+      "active_sessions": 1,
+      "reserved_sessions": 0,
+      "queue_depth": 0,
+      "total_workers": 2,
+      "total_worker_python_rss_mb": 0.0,
+      "total_worker_python_private_mb": 0.0,
+      "total_chromium_rss_mb": 0.0,
+      "host_available_memory_mb": 4263.18,
+      "workers": [
+        {
+          "worker_id": "worker-soak-1",
+          "generation": 1,
+          "state": "READY",
+          "pid": 8001,
+          "active_sessions": 0,
+          "reserved_sessions": 0,
+          "python_rss_mb": 0.0,
+          "python_private_mb": 0.0,
+          "chromium_rss_mb": 0.0,
+          "chromium_child_pids": []
+        },
+        {
+          "worker_id": "worker-soak-2",
+          "generation": 1,
+          "state": "READY",
+          "pid": 8002,
+          "active_sessions": 0,
+          "reserved_sessions": 0,
+          "python_rss_mb": 0.0,
+          "python_private_mb": 0.0,
+          "chromium_rss_mb": 0.0,
+          "chromium_child_pids": []
+        }
+      ]
+    }
+  ],
+  "latencies": [
+    {
+      "type": "warm",
+      "duration": 0.41115784645080566,
+      "timestamp": 1795694435.7099063,
+      "metadata": {}
+    },
+    {
+      "type": "warm",
+      "duration": 0.49488091468811035,
+      "timestamp": 1795694438.1034563,
+      "metadata": {}
+    },
+    {
+      "type": "warm",
+      "duration": 0.4280257225036621,
+      "timestamp": 1795694440.0779219,
+      "metadata": {}
+    }
+  ],
+  "provisional_alerts": []
+}

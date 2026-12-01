@@ -80,6 +80,7 @@ services:
       dockerfile: Dockerfile
     container_name: voicebot-browser-service
     restart: always
+    shm_size: '2gb'
     network_mode: "service:backend-services"
     depends_on:
       - backend-services
@@ -89,6 +90,7 @@ services:
       - BOT_ROLE=${BOT_ROLE:-interviewer}
       - BOT_HEADLESS=${BOT_HEADLESS:-true}
       - BOT_PREJOIN_TIMEOUT_MS=${BOT_PREJOIN_TIMEOUT_MS:-45000}
+      - MAX_LOBBY_WAIT_SECONDS=${MAX_LOBBY_WAIT_SECONDS:-300.0}
       - LOCAL_AUDIO_WS_BASE=${LOCAL_AUDIO_WS_BASE:-ws://localhost:${COPILOT_PORT:-8000}}
       - BACKEND_WS_BASE=${BACKEND_WS_BASE:-ws://localhost:${COPILOT_PORT:-8000}}
       - COPILOT_PORT=${COPILOT_PORT:-8000}
