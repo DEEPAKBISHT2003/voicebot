@@ -1160,8 +1160,9 @@ describe('CandidateTechnicalCoding Component', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
-      expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument();
+      expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
+      expect(screen.getByTestId('candidate-submission-status-pill')).toHaveTextContent('Submitted');
+      expect(screen.queryByTestId('question-submitted-lock-banner')).toBeNull();
       expect(screen.queryByTestId('submission-loading-state')).not.toBeInTheDocument();
     });
   });
@@ -1700,13 +1701,21 @@ describe('CandidateTechnicalCoding Component', () => {
       expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
     });
 
-    // Phase 6B: Submit button stays locked after accepted submission (no duplicate submission possible)
-    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
-    expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument();
+    // Phase 4: Reopening confirmation modal without code changes shows notice and prevents duplicate submission
+    expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
     fireEvent.click(screen.getByTestId('submit-code-btn'));
-    expect(screen.queryByTestId('submit-confirm-modal')).toBeNull();
-    // MUST NOT call submitCandidateCode again!
+    await waitFor(() => expect(screen.getByTestId('submit-already-submitted-notice')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
     expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(1);
+
+    // Editing code allows resubmission and overwrites
+    fireEvent.change(screen.getByTestId('monaco-editor-textarea'), {
+      target: { value: 'def solve(): return "v2"' },
+    });
+    fireEvent.click(screen.getByTestId('submit-code-btn'));
+    await waitFor(() => expect(screen.getByTestId('submit-confirm-btn')).toHaveTextContent('Confirm & Submit'));
+    fireEvent.click(screen.getByTestId('submit-confirm-btn'));
+    await waitFor(() => expect(copilotApi.submitCandidateCode).toHaveBeenCalledTimes(2));
   });
 
   it('37. Submission response containing sanitized compilation/runtime error_message renders in console panel', async () => {
@@ -2493,18 +2502,18 @@ describe('CandidateTechnicalCoding Component', () => {
     await waitFor(() => expect(screen.getByTestId('submit-confirm-modal')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('submit-confirm-btn'));
 
-    await waitFor(() => expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument());
-    expect(screen.getByTestId('run-code-btn')).toBeDisabled();
-    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId('candidate-submission-status-pill')).toHaveTextContent('Submitted'));
+    expect(screen.getByTestId('run-code-btn')).not.toBeDisabled();
+    expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
 
-    // Edit code and switch language — must stay locked
+    // Edit code and switch language — remains editable and runnable
     fireEvent.change(screen.getByTestId('monaco-editor-textarea'), { target: { value: 'print(999)' } });
     fireEvent.click(screen.getByTestId('lang-select-javascript'));
-    expect(screen.getByTestId('run-code-btn')).toBeDisabled();
-    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+    expect(screen.getByTestId('run-code-btn')).not.toBeDisabled();
+    expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
   });
 
-  it('51. Page refresh restores persisted server lock, and republishing the same submitted question keeps it locked', async () => {
+  it('51. Page refresh restores persisted submitted status while allowing Run and Resubmit', async () => {
     window.location.hash = '#token=phase6b-refresh-lock';
     vi.mocked(copilotApi.validateCandidateToken).mockResolvedValue({
       valid: true,
@@ -2529,9 +2538,9 @@ describe('CandidateTechnicalCoding Component', () => {
       </MemoryRouter>
     );
 
-    await waitFor(() => expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument());
-    expect(screen.getByTestId('run-code-btn')).toBeDisabled();
-    expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId('candidate-submission-status-pill')).toHaveTextContent('Submitted'));
+    expect(screen.getByTestId('run-code-btn')).not.toBeDisabled();
+    expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
   });
 
   it('52. Publishing a new question clears stale results and unlocks for the new question', async () => {
@@ -2576,7 +2585,7 @@ describe('CandidateTechnicalCoding Component', () => {
         </MemoryRouter>
       );
 
-      await waitFor(() => expect(screen.getByTestId('question-submitted-lock-banner')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByTestId('candidate-submission-status-pill')).toHaveTextContent('Submitted'));
       await waitFor(() => expect(capturedWs).not.toBeNull());
       capturedWs.onmessage?.({
         data: JSON.stringify({
@@ -2652,9 +2661,38 @@ describe('CandidateTechnicalCoding Component', () => {
       capturedWs.onmessage?.({ data: JSON.stringify({ type: 'technical_coding.round_resumed', data: {} }) });
 
       await waitFor(() => expect(screen.queryByTestId('round-paused-banner')).toBeNull());
-      // Still locked because is_submitted is true
-      expect(screen.getByTestId('run-code-btn')).toBeDisabled();
-      expect(screen.getByTestId('submit-code-btn')).toBeDisabled();
+      // Resumed allows Run & Resubmit
+      expect(screen.getByTestId('run-code-btn')).not.toBeDisabled();
+      expect(screen.getByTestId('submit-code-btn')).not.toBeDisabled();
+
+      // Live evaluation status updates with stale generation fencing
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_evaluation.running',
+          data: { generation_token: 'gen-2', status: 'RUNNING' },
+        }),
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('candidate-submission-status-pill')).toHaveTextContent('Running evaluation')
+      );
+
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_evaluation.failed',
+          data: { generation_token: 'gen-1', status: 'FAILED' },
+        }),
+      });
+      expect(screen.getByTestId('candidate-submission-status-pill')).toHaveTextContent('Running evaluation');
+
+      capturedWs.onmessage?.({
+        data: JSON.stringify({
+          type: 'technical_evaluation.completed',
+          data: { generation_token: 'gen-2', status: 'COMPLETED' },
+        }),
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('candidate-submission-status-pill')).toHaveTextContent('Evaluated')
+      );
 
       capturedWs.onmessage?.({ data: JSON.stringify({ type: 'technical_coding.round_ended', data: {} }) });
       await waitFor(() => expect(screen.getByTestId('candidate-state-ineligible')).toBeInTheDocument());

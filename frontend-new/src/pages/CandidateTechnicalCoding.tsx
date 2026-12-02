@@ -48,7 +48,6 @@ const DEFAULT_PYTHON_STARTER = `# Write your Python solution below
 
 const EXECUTABLE_LANGUAGES = new Set(['python', 'javascript', 'java', 'csharp', 'typescript']);
 const QUERY_LANGUAGES = new Set(['sql', 'xquery']);
-const ACCEPTED_SUBMISSION_STATUSES = new Set(['SUBMITTED', 'RUNNING_TESTS', 'GRADED']);
 
 const LANGUAGE_LABELS: Record<string, string> = {
   python: 'PYTHON',
@@ -519,6 +518,39 @@ export const CandidateTechnicalCoding: React.FC = () => {
             setState('INELIGIBLE');
             savePendingSubmissionToStorage(null);
             try { sessionStorage.removeItem('candidate_tech_token'); } catch { }
+          } else if (
+            msg.type === 'technical_evaluation.pending' ||
+            msg.type === 'technical_evaluation.running' ||
+            msg.type === 'technical_evaluation.completed' ||
+            msg.type === 'technical_evaluation.failed'
+          ) {
+            const evSubId = msg.data?.submission_id ? String(msg.data.submission_id) : '';
+            const evGenToken = msg.data?.generation_token ? String(msg.data.generation_token) : null;
+            if (
+              latestSubmissionIdRef.current &&
+              evSubId &&
+              latestSubmissionIdRef.current !== evSubId
+            ) {
+              return;
+            }
+            if (
+              latestEvalGenTokenRef.current &&
+              evGenToken &&
+              latestEvalGenTokenRef.current !== evGenToken &&
+              (msg.type === 'technical_evaluation.completed' || msg.type === 'technical_evaluation.failed')
+            ) {
+              return;
+            }
+            if (evGenToken) {
+              latestEvalGenTokenRef.current = evGenToken;
+            }
+            if (msg.type === 'technical_evaluation.pending' || msg.type === 'technical_evaluation.running') {
+              setCandidateEvalStatus('RUNNING_EVALUATION');
+            } else if (msg.type === 'technical_evaluation.completed') {
+              setCandidateEvalStatus('EVALUATED');
+            } else if (msg.type === 'technical_evaluation.failed') {
+              setCandidateEvalStatus('EVALUATION_FAILED');
+            }
           }
         } catch (e) {
           console.warn('[CandidateWS] Failed to parse message:', e);
@@ -571,10 +603,13 @@ export const CandidateTechnicalCoding: React.FC = () => {
 
   const question = sessionData?.question;
   const activeQuestionId = question?.id ? String(question.id) : '__default__';
-  const isQuestionLocked = Boolean(
-    question?.is_submitted ||
-    (submissionResult && ACCEPTED_SUBMISSION_STATUSES.has(submissionResult.status))
-  );
+  // Phase 4: Candidates may edit, run, and resubmit while the question remains published.
+  const isQuestionLocked = false;
+  const [candidateEvalStatus, setCandidateEvalStatus] = useState<
+    'NOT_SUBMITTED' | 'SUBMITTED' | 'RUNNING_EVALUATION' | 'EVALUATED' | 'EVALUATION_FAILED'
+  >('NOT_SUBMITTED');
+  const latestSubmissionIdRef = useRef<string | null>(null);
+  const latestEvalGenTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     const currentId = question?.id ? String(question.id) : null;
@@ -582,14 +617,19 @@ export const CandidateTechnicalCoding: React.FC = () => {
       setExecutionResult(null);
       setSubmissionResult(null);
       setSubmissionError(null);
+      setCandidateEvalStatus(question?.is_submitted ? 'SUBMITTED' : 'NOT_SUBMITTED');
+      latestSubmissionIdRef.current = null;
+      latestEvalGenTokenRef.current = null;
       lastSubmittedPayloadRef.current = null;
       pendingSubmissionRef.current = null;
       savePendingSubmissionToStorage(null);
+    } else if (currentId && question?.is_submitted && candidateEvalStatus === 'NOT_SUBMITTED') {
+      setCandidateEvalStatus('SUBMITTED');
     }
     if (currentId) {
       prevQuestionIdRef.current = currentId;
     }
-  }, [question?.id]);
+  }, [question?.id, question?.is_submitted, candidateEvalStatus]);
   const availableLanguages = resolveAvailableLanguages(sessionData, question);
   const activeLanguage =
     selectedLanguage && availableLanguages.includes(selectedLanguage)
@@ -776,6 +816,9 @@ export const CandidateTechnicalCoding: React.FC = () => {
       }
       setSubmissionResult(res);
       setSubmissionError(null);
+      latestSubmissionIdRef.current = res.submission_id;
+      latestEvalGenTokenRef.current = null;
+      setCandidateEvalStatus(res.status === 'ERROR' ? 'EVALUATION_FAILED' : 'SUBMITTED');
       lastSubmittedPayloadRef.current = currentPayload;
       pendingSubmissionRef.current = null; // Clean up pending retry key upon confirmed success
       savePendingSubmissionToStorage(null); // Phase 2.2.2: Clear persisted pending state
@@ -1296,24 +1339,36 @@ export const CandidateTechnicalCoding: React.FC = () => {
                 ) : (
                   <>
                     <Send className="h-3 w-3" />
-                    <span>{isQuestionLocked ? 'Submitted' : 'Submit'}</span>
+                    <span>Submit</span>
                   </>
                 )}
               </button>
-            </div>
-          </div>
-
-          {isQuestionLocked && (
-            <div
-              data-testid="question-submitted-lock-banner"
-              className="bg-emerald-950/70 border-b border-emerald-700 text-emerald-200 px-4 py-2 text-xs font-semibold flex items-center gap-2 shrink-0"
-            >
-              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-              <span>
-                Solution submitted. This question is locked until the interviewer releases the next question.
+              <span
+                data-testid="candidate-submission-status-pill"
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                  candidateEvalStatus === 'EVALUATED'
+                    ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/60'
+                    : candidateEvalStatus === 'RUNNING_EVALUATION'
+                      ? 'bg-amber-950/70 text-amber-300 border-amber-700/60'
+                      : candidateEvalStatus === 'EVALUATION_FAILED'
+                        ? 'bg-rose-950/70 text-rose-300 border-rose-700/60'
+                        : candidateEvalStatus === 'SUBMITTED'
+                          ? 'bg-blue-950/70 text-blue-300 border-blue-700/60'
+                          : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                {candidateEvalStatus === 'EVALUATED'
+                  ? 'Evaluated'
+                  : candidateEvalStatus === 'RUNNING_EVALUATION'
+                    ? 'Running evaluation'
+                    : candidateEvalStatus === 'EVALUATION_FAILED'
+                      ? 'Evaluation failed'
+                      : candidateEvalStatus === 'SUBMITTED'
+                        ? 'Submitted'
+                        : 'Not submitted'}
               </span>
             </div>
-          )}
+          </div>
 
           {question && availableLanguages.length === 0 && (
             <div
@@ -1694,7 +1749,7 @@ export const CandidateTechnicalCoding: React.FC = () => {
                 data-testid="submit-already-submitted-notice"
                 className="text-xs text-amber-300 bg-amber-950/40 p-3 rounded-lg border border-amber-800/40"
               >
-                This exact solution has already been submitted and graded (Submission #{submissionResult?.submission_number}). To submit a new attempt, edit your code first.
+                This exact solution has already been submitted. To resubmit, edit your code first.
               </div>
             ) : (
               <p className="text-xs text-slate-300 leading-relaxed">

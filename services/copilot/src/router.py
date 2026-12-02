@@ -1,4 +1,5 @@
 import os
+import time
 import asyncio
 import json
 import datetime
@@ -1626,7 +1627,10 @@ async def list_technical_coding_questions(
         return []
 
     questions = await TechnicalQuestionService.get_questions_for_session(tech_sess.id)
-    return [TechnicalQuestionService.serialize_question_for_interviewer(q) for q in questions]
+    return await TechnicalQuestionService.serialize_questions_with_submission_state(
+        tech_sess.id,
+        questions,
+    )
 
 
 @router.get("/{session_id}/technical-coding/questions/recommend", response_model=QuestionRecommendationResponse)

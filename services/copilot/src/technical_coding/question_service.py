@@ -294,7 +294,99 @@ class TechnicalQuestionService:
             "evaluation_guidance": raw_data.get("evaluation_guidance"),
             "created_at": q.created_at.isoformat() if q.created_at else None,
             "published_at": q.published_at.isoformat() if q.published_at else None,
+            "submission_state": "NOT_SUBMITTED",
+            "latest_submission": None,
         }
+
+    @classmethod
+    async def serialize_questions_with_submission_state(
+        cls,
+        technical_session_id: uuid.UUID,
+        questions: List[TechnicalCodingQuestionModel],
+    ) -> List[Dict[str, Any]]:
+        """
+        Batch-hydrates interviewer question dicts with the latest current submission
+        and evaluation state in at most 2 queries (avoiding N+1 lookups).
+        """
+        serialized = [cls.serialize_question_for_interviewer(q) for q in questions]
+        if not questions:
+            return serialized
+
+        from tortoise.exceptions import ConfigurationError
+        from services.copilot.src.technical_coding.models import (
+            TechnicalCodingSubmissionModel,
+            TechnicalCodingEvaluationModel,
+        )
+        from services.copilot.src.technical_coding.constants import (
+            EvaluationStatus,
+            SubmissionStatus,
+        )
+
+        q_ids = [q.id for q in questions]
+        try:
+            subs = await TechnicalCodingSubmissionModel.filter(
+                technical_session_id=technical_session_id,
+                question_id__in=q_ids,
+            ).order_by("-submitted_at", "-created_at")
+        except (ConfigurationError, RuntimeError):
+            return serialized
+
+        latest_sub_by_q: Dict[str, TechnicalCodingSubmissionModel] = {}
+        for sub in subs:
+            qid_str = str(getattr(sub, "question_id", None) or getattr(sub, "_question_id", ""))
+            if qid_str and qid_str not in latest_sub_by_q:
+                latest_sub_by_q[qid_str] = sub
+
+        eval_by_sub_id: Dict[str, TechnicalCodingEvaluationModel] = {}
+        if latest_sub_by_q:
+            sub_ids = [s.id for s in latest_sub_by_q.values()]
+            try:
+                evals = await TechnicalCodingEvaluationModel.filter(submission_id__in=sub_ids)
+                for ev in evals:
+                    sid_str = str(getattr(ev, "submission_id", None) or getattr(ev, "_submission_id", ""))
+                    if sid_str:
+                        eval_by_sub_id[sid_str] = ev
+            except (ConfigurationError, RuntimeError):
+                pass
+
+        for item in serialized:
+            sub = latest_sub_by_q.get(item["id"])
+            if not sub:
+                continue
+            ev = eval_by_sub_id.get(str(sub.id))
+            ev_status = ev.status if ev else None
+            ev_data = (ev.evaluation_data or {}) if ev else {}
+
+            if ev_status == EvaluationStatus.COMPLETED.value:
+                state = "EVALUATED"
+            elif ev_status == EvaluationStatus.FAILED.value or sub.status == SubmissionStatus.ERROR.value:
+                state = "EVALUATION_FAILED"
+            elif ev_status in (EvaluationStatus.PENDING.value, EvaluationStatus.RUNNING.value):
+                state = "RUNNING_EVALUATION"
+            else:
+                state = "SUBMITTED"
+
+            item["submission_state"] = state
+            item["latest_submission"] = {
+                "submission_id": str(sub.id),
+                "status": sub.status,
+                "execution_status": sub.execution_status,
+                "grading_status": sub.grading_status,
+                "programming_language": sub.programming_language,
+                "deterministic_score": sub.deterministic_score,
+                "tests_passed": sub.tests_passed,
+                "tests_total": sub.tests_total,
+                "submitted_at": sub.submitted_at.isoformat() if sub.submitted_at else None,
+                "graded_at": sub.graded_at.isoformat() if sub.graded_at else None,
+                "evaluation_status": ev_status,
+                "overall_qualitative_score": ev.overall_qualitative_score if ev else None,
+                "evaluation_feedback": ev.feedback if ev else None,
+                "evaluation_error": ev.error_message if ev else None,
+                "evaluated_at": ev.evaluated_at.isoformat() if (ev and ev.evaluated_at) else None,
+                "generation_token": ev_data.get("generation_token"),
+            }
+
+        return serialized
 
     @staticmethod
     def _compute_topics_payload_hash(selected_topics: List[str]) -> str:

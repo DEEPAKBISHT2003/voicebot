@@ -92,30 +92,8 @@ class TechnicalExecutionService:
                 detail="No active coding question is published for this session",
             )
 
-        # 2a. Enforce persisted submission lock (reject Run once question has an accepted submission)
-        if published_question.get("is_submitted"):
-            raise HTTPException(
-                status_code=409,
-                detail="This question has already been submitted and is locked.",
-            )
-        tech_sess_id_raw = auth_res.get("technical_session_id")
-        q_id_raw = published_question.get("id")
-        if tech_sess_id_raw and q_id_raw:
-            try:
-                from services.copilot.src.technical_coding.submission_service import TechnicalSubmissionService
-                accepted_sub = await TechnicalSubmissionService.get_accepted_submission_for_question(
-                    technical_session_id=uuid.UUID(str(tech_sess_id_raw)),
-                    question_id=uuid.UUID(str(q_id_raw)),
-                )
-                if accepted_sub:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="This question has already been submitted and is locked.",
-                    )
-            except HTTPException:
-                raise
-            except (ValueError, TypeError):
-                pass
+        # 2a. Candidate may run code repeatedly while the question remains PUBLISHED.
+        # Resource limits, session status (PAUSED/ENDED), and runtime checks still apply.
 
         # 2b. Enforce session & published question language assignment (fail-closed)
         req_lang = (request.language or "").lower().strip()

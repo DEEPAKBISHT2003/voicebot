@@ -48,7 +48,7 @@ const schema = zod.object({
 type FormData = zod.infer<typeof schema>;
 
 // Set to true to enable Technical Coding Round toggle, false to keep it visible but disabled
-const IS_TECHNICAL_CODING_ENABLED = false;
+const IS_TECHNICAL_CODING_ENABLED = true;
 
 export const DEFAULT_COPILOT_PROMPT = `You are an expert technical assistant.
 
@@ -378,9 +378,8 @@ export const MeetingObserver: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <label
                       htmlFor="technical_coding_enabled"
-                      className={`text-sm font-bold text-gray-900 ${
-                        IS_TECHNICAL_CODING_ENABLED ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
-                      }`}
+                      className={`text-sm font-bold text-gray-900 ${IS_TECHNICAL_CODING_ENABLED ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
+                        }`}
                     >
                       Technical Coding Round
                     </label>
@@ -394,9 +393,8 @@ export const MeetingObserver: React.FC = () => {
                 </div>
               </div>
               <label
-                className={`relative inline-flex items-center ${
-                  IS_TECHNICAL_CODING_ENABLED ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'
-                }`}
+                className={`relative inline-flex items-center ${IS_TECHNICAL_CODING_ENABLED ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'
+                  }`}
               >
                 <input
                   type="checkbox"

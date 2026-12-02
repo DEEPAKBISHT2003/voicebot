@@ -10,8 +10,6 @@ import {
   StopCircle,
   Trash2,
   Edit3,
-  ArrowUp,
-  ArrowDown,
   AlertCircle,
   X,
   FileCode,
@@ -36,14 +34,16 @@ import {
   publishTechnicalQuestion,
   unpublishTechnicalQuestion,
   deleteTechnicalQuestion,
-  reorderTechnicalQuestions,
   updateTechnicalQuestion,
   recommendNextTechnicalQuestion,
   controlTechnicalCodingRound,
   addTechnicalCodingTopic,
+  getInterviewerTechnicalCodingWebSocketUrl,
   type TechnicalCodingConfig,
   type TopicDescriptor,
   type InterviewerQuestion,
+  type QuestionSubmissionState,
+  type InterviewerLatestSubmission,
   type QuestionUpdatePayload,
   type QuestionRecommendation,
 } from '../../api/copilot';
@@ -108,6 +108,15 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
   // Active published question tracker
   const publishedQuestion = questions.find((q) => q.status === 'PUBLISHED');
 
+  // Real-time Interviewer WebSocket & stale-event reconciliation refs
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef<number>(0);
+  const hasConnectedOnceRef = useRef<boolean>(false);
+  const latestEventMetaRef = useRef<
+    Record<string, { submittedAtMs: number; generationToken?: string | null; submissionId?: string }>
+  >({});
+
   const flashSuccess = (msg: string) => {
     setSuccessMessage(msg);
     setTimeout(() => setSuccessMessage(null), 3500);
@@ -118,7 +127,36 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
     try {
       setError(null);
       const data = await getTechnicalQuestions(sessionId);
-      setQuestions(data);
+      setQuestions((prevQuestions) => {
+        const prevById = new Map(prevQuestions.map((pq) => [pq.id, pq]));
+        return data.map((apiQ) => {
+          const meta = latestEventMetaRef.current[apiQ.id];
+          const apiSubmittedMs = apiQ.latest_submission?.submitted_at
+            ? Date.parse(apiQ.latest_submission.submitted_at)
+            : 0;
+
+          // If a newer WS event arrived while this fetch was in-flight, keep the newer live state
+          if (meta && meta.submittedAtMs > 0 && apiSubmittedMs < meta.submittedAtMs) {
+            const existing = prevById.get(apiQ.id);
+            if (existing) {
+              return {
+                ...apiQ,
+                submission_state: existing.submission_state,
+                latest_submission: existing.latest_submission,
+              };
+            }
+          }
+
+          if (apiQ.latest_submission) {
+            latestEventMetaRef.current[apiQ.id] = {
+              submittedAtMs: apiSubmittedMs || meta?.submittedAtMs || 0,
+              generationToken: apiQ.latest_submission.generation_token ?? meta?.generationToken ?? null,
+              submissionId: apiQ.latest_submission.submission_id,
+            };
+          }
+          return apiQ;
+        });
+      });
     } catch (err: any) {
       console.error('Failed to load technical questions:', err);
       setError(err?.response?.data?.detail || err?.message || 'Failed to load questions');
@@ -164,10 +202,261 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
     setCandidateLink(null);
     pendingGenerationSnapshotRef.current = null;
     generationIdempotencyKeyRef.current = null;
+    latestEventMetaRef.current = {};
+    hasConnectedOnceRef.current = false;
     loadSessionAndLink();
     loadQuestions();
     loadRecommendation();
   }, [sessionId, loadSessionAndLink, loadQuestions, loadRecommendation]);
+
+  const applyTechnicalCodingWsMessage = useCallback((rawMsg: any) => {
+    if (!rawMsg || typeof rawMsg !== 'object') return;
+    const eventType = rawMsg.type;
+    const payload = rawMsg.data;
+    if (!eventType || !payload || typeof payload !== 'object') return;
+
+    if (eventType === 'candidate_submission') {
+      const qId = String(payload.question_id || '');
+      const subId = String(payload.submission_id || '');
+      if (!qId || !subId) return;
+
+      const incomingSubmittedMs = payload.submitted_at ? Date.parse(String(payload.submitted_at)) : 0;
+      const prevMeta = latestEventMetaRef.current[qId];
+      if (
+        prevMeta &&
+        prevMeta.submittedAtMs > 0 &&
+        incomingSubmittedMs > 0 &&
+        incomingSubmittedMs < prevMeta.submittedAtMs
+      ) {
+        return; // Reject stale out-of-order submission event
+      }
+
+      const isInitialOrOverwrite = payload.status === 'SUBMITTED' || Boolean(payload.is_overwrite);
+      latestEventMetaRef.current[qId] = {
+        submittedAtMs: incomingSubmittedMs || prevMeta?.submittedAtMs || Date.now(),
+        generationToken: isInitialOrOverwrite ? null : prevMeta?.generationToken ?? null,
+        submissionId: subId,
+      };
+
+      setQuestions((prev) =>
+        prev.map((q) => {
+          if (q.id !== qId) return q;
+          const prevSub = q.latest_submission;
+          const sameSubmission = prevSub?.submission_id === subId && !isInitialOrOverwrite;
+
+          let nextState: QuestionSubmissionState = 'SUBMITTED';
+          if (payload.status === 'ERROR') {
+            nextState = 'EVALUATION_FAILED';
+          } else if (
+            sameSubmission &&
+            (q.submission_state === 'RUNNING_EVALUATION' ||
+              q.submission_state === 'EVALUATED' ||
+              q.submission_state === 'EVALUATION_FAILED')
+          ) {
+            nextState = q.submission_state;
+          }
+
+          const nextLatest: InterviewerLatestSubmission = {
+            submission_id: subId,
+            status: String(payload.status || 'SUBMITTED'),
+            execution_status: payload.execution_status ?? null,
+            grading_status: payload.grading_status ?? null,
+            programming_language: payload.programming_language ?? prevSub?.programming_language ?? null,
+            deterministic_score: payload.deterministic_score ?? null,
+            tests_passed: typeof payload.tests_passed === 'number' ? payload.tests_passed : 0,
+            tests_total: typeof payload.tests_total === 'number' ? payload.tests_total : 0,
+            submitted_at: payload.submitted_at ?? prevSub?.submitted_at ?? null,
+            graded_at: payload.graded_at ?? (isInitialOrOverwrite ? null : prevSub?.graded_at ?? null),
+            evaluation_status: isInitialOrOverwrite ? null : prevSub?.evaluation_status ?? null,
+            overall_qualitative_score: isInitialOrOverwrite ? null : prevSub?.overall_qualitative_score ?? null,
+            evaluation_feedback: isInitialOrOverwrite ? null : prevSub?.evaluation_feedback ?? null,
+            evaluation_error: isInitialOrOverwrite ? null : prevSub?.evaluation_error ?? null,
+            evaluated_at: isInitialOrOverwrite ? null : prevSub?.evaluated_at ?? null,
+            generation_token: isInitialOrOverwrite ? null : prevSub?.generation_token ?? null,
+          };
+
+          return {
+            ...q,
+            submission_state: nextState,
+            latest_submission: nextLatest,
+          };
+        })
+      );
+      return;
+    }
+
+    if (
+      eventType === 'technical_evaluation.pending' ||
+      eventType === 'technical_evaluation.running' ||
+      eventType === 'technical_evaluation.completed' ||
+      eventType === 'technical_evaluation.failed'
+    ) {
+      const subId = String(payload.submission_id || '');
+      const payloadQId = payload.question_id ? String(payload.question_id) : '';
+      const incomingGenToken = payload.generation_token ? String(payload.generation_token) : null;
+
+      setQuestions((prev) =>
+        prev.map((q) => {
+          const matchesQuestion =
+            (payloadQId && q.id === payloadQId) ||
+            (!payloadQId && subId && q.latest_submission?.submission_id === subId);
+          if (!matchesQuestion) return q;
+
+          const meta = latestEventMetaRef.current[q.id];
+          if (meta?.submissionId && subId && meta.submissionId !== subId) {
+            return q; // Stale submission ID
+          }
+          if (meta?.generationToken && incomingGenToken && meta.generationToken !== incomingGenToken) {
+            // Only accept a new generation token from pending/running (newly reset evaluation), never from stale completed/failed
+            if (eventType === 'technical_evaluation.completed' || eventType === 'technical_evaluation.failed') {
+              return q;
+            }
+          }
+
+          latestEventMetaRef.current[q.id] = {
+            submittedAtMs: meta?.submittedAtMs || Date.now(),
+            generationToken: incomingGenToken ?? meta?.generationToken ?? null,
+            submissionId: subId || meta?.submissionId,
+          };
+
+          const prevSub: InterviewerLatestSubmission = q.latest_submission || {
+            submission_id: subId,
+            status: 'GRADED',
+          };
+
+          let nextState: QuestionSubmissionState = q.submission_state || 'RUNNING_EVALUATION';
+          let nextEvalStatus = prevSub.evaluation_status ?? null;
+          let nextQualScore = prevSub.overall_qualitative_score ?? null;
+          let nextEvalErr = prevSub.evaluation_error ?? null;
+          let nextEvaluatedAt = prevSub.evaluated_at ?? null;
+
+          if (eventType === 'technical_evaluation.pending') {
+            nextState = 'RUNNING_EVALUATION';
+            nextEvalStatus = 'PENDING';
+            nextQualScore = null;
+            nextEvalErr = null;
+            nextEvaluatedAt = null;
+          } else if (eventType === 'technical_evaluation.running') {
+            nextState = 'RUNNING_EVALUATION';
+            nextEvalStatus = 'RUNNING';
+            nextEvalErr = null;
+          } else if (eventType === 'technical_evaluation.completed') {
+            nextState = 'EVALUATED';
+            nextEvalStatus = 'COMPLETED';
+            nextQualScore =
+              typeof payload.overall_qualitative_score === 'number'
+                ? payload.overall_qualitative_score
+                : prevSub.overall_qualitative_score ?? null;
+            nextEvalErr = null;
+            nextEvaluatedAt = payload.evaluated_at ?? new Date().toISOString();
+          } else if (eventType === 'technical_evaluation.failed') {
+            nextState = 'EVALUATION_FAILED';
+            nextEvalStatus = 'FAILED';
+            nextEvalErr = payload.error_message ?? 'Evaluation failed';
+            nextEvaluatedAt = payload.evaluated_at ?? new Date().toISOString();
+          }
+
+          return {
+            ...q,
+            submission_state: nextState,
+            latest_submission: {
+              ...prevSub,
+              submission_id: subId || prevSub.submission_id,
+              evaluation_status: nextEvalStatus,
+              overall_qualitative_score: nextQualScore,
+              evaluation_error: nextEvalErr,
+              evaluated_at: nextEvaluatedAt,
+              generation_token: incomingGenToken ?? prevSub.generation_token ?? null,
+            },
+          };
+        })
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sessionId || typeof WebSocket === 'undefined') return;
+    let isUnmounted = false;
+
+    const connectWs = () => {
+      if (isUnmounted) return;
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)
+      ) {
+        return;
+      }
+
+      try {
+        const wsUrl = getInterviewerTechnicalCodingWebSocketUrl(sessionId);
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          if (isUnmounted) {
+            ws.close();
+            return;
+          }
+          reconnectAttemptRef.current = 0;
+          const token =
+            typeof localStorage !== 'undefined' ? localStorage.getItem('voicebot_token') || '' : '';
+          ws.send(JSON.stringify({ type: 'authenticate', token }));
+        };
+
+        ws.onmessage = (event) => {
+          if (isUnmounted || typeof event.data !== 'string' || event.data === 'pong') return;
+          try {
+            const parsed = JSON.parse(event.data);
+            if (parsed?.type === 'technical_coding.connection_established') {
+              if (hasConnectedOnceRef.current) {
+                loadQuestions();
+              }
+              hasConnectedOnceRef.current = true;
+              return;
+            }
+            applyTechnicalCodingWsMessage(parsed);
+          } catch {
+            // Ignore malformed WebSocket frames safely
+          }
+        };
+
+        ws.onclose = (event) => {
+          if (wsRef.current === ws) {
+            wsRef.current = null;
+          }
+          if (isUnmounted) return;
+          // Do not reconnect on explicit auth/ownership/not-found rejection
+          if (event.code === 4001 || event.code === 4003 || event.code === 4004) return;
+
+          const delayMs = Math.min(1000 * Math.pow(2, reconnectAttemptRef.current), 15000);
+          reconnectAttemptRef.current += 1;
+          reconnectTimerRef.current = setTimeout(() => {
+            connectWs();
+          }, delayMs);
+        };
+
+        ws.onerror = () => {
+          // Let onclose handle reconnect backoff
+        };
+      } catch (err) {
+        console.warn('[InterviewerWS] Failed to establish WebSocket connection:', err);
+      }
+    };
+
+    connectWs();
+
+    return () => {
+      isUnmounted = true;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [sessionId, loadQuestions, applyTechnicalCodingWsMessage]);
 
   // Candidate Temporary Link Handlers (75-minute default)
   const handleGenerateCandidateLink = async () => {
@@ -420,31 +709,6 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
       }
     } finally {
       setIsConfirming(false);
-    }
-  };
-
-  // Reorder Questions (Move up or down)
-  const handleMoveOrder = async (index: number, direction: 'up' | 'down') => {
-    const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    if (targetIndex < 0 || targetIndex >= questions.length) return;
-
-    const reordered = [...questions];
-    const [moved] = reordered.splice(index, 1);
-    reordered.splice(targetIndex, 0, moved);
-
-    const orders = reordered.map((q, idx) => ({
-      question_id: q.id,
-      question_number: idx + 1,
-    }));
-
-    try {
-      setError(null);
-      const updated = await reorderTechnicalQuestions(sessionId, orders);
-      setQuestions(updated);
-      flashSuccess('Questions reordered.');
-    } catch (err: any) {
-      console.error('Reorder failed:', err);
-      setError(err?.response?.data?.detail || err?.message || 'Failed to reorder questions');
     }
   };
 
@@ -907,7 +1171,7 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
             </div>
 
             <div className="divide-y divide-gray-100 bg-white rounded-xl border border-border-gray shadow-xs overflow-hidden">
-              {questions.map((q, idx) => {
+              {questions.map((q) => {
                 const isPub = q.status === 'PUBLISHED';
                 const isApproved = q.status === 'APPROVED';
                 const isSuperseded = q.status === 'SUPERSEDED';
@@ -920,26 +1184,6 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
                   >
                     {/* Left: Sequence + Title + Status */}
                     <div className="flex items-start gap-3 flex-1 min-w-0">
-                      {/* Move sequence buttons */}
-                      <div className="flex flex-col gap-1 pt-0.5">
-                        <button
-                          onClick={() => handleMoveOrder(idx, 'up')}
-                          disabled={idx === 0}
-                          title="Move up"
-                          className="p-1 rounded text-gray-400 hover:text-gray-700 disabled:opacity-20 hover:bg-gray-100"
-                        >
-                          <ArrowUp className="h-3 w-3" />
-                        </button>
-                        <button
-                          onClick={() => handleMoveOrder(idx, 'down')}
-                          disabled={idx === questions.length - 1}
-                          title="Move down"
-                          className="p-1 rounded text-gray-400 hover:text-gray-700 disabled:opacity-20 hover:bg-gray-100"
-                        >
-                          <ArrowDown className="h-3 w-3" />
-                        </button>
-                      </div>
-
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-xs font-black text-gray-700 font-mono">#{q.question_number}</span>
@@ -972,9 +1216,51 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
                               {q.topic}
                             </span>
                           )}
+
+                          {(() => {
+                            const subState: QuestionSubmissionState = q.submission_state || 'NOT_SUBMITTED';
+                            const isSubmitted = subState !== 'NOT_SUBMITTED';
+                            const cfg = isSubmitted
+                              ? {
+                                  label: 'Submitted by candidate',
+                                  cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                                }
+                              : {
+                                  label: 'Not submitted',
+                                  cls: 'bg-slate-100 text-slate-600 border-slate-200',
+                                };
+                            return (
+                              <span
+                                data-testid={`question-submission-status-${q.id}`}
+                                className={`px-2 py-0.5 text-[9px] font-bold rounded-full border ${cfg.cls}`}
+                              >
+                                {cfg.label}
+                              </span>
+                            );
+                          })()}
                         </div>
 
                         <p className="text-xs text-gray-500 line-clamp-1">{q.description}</p>
+                        {q.latest_submission?.submitted_at && (
+                          <p
+                            data-testid={`question-submission-meta-${q.id}`}
+                            className="text-[11px] text-slate-500 mt-1"
+                          >
+                            Latest answer:{' '}
+                            <span className="font-semibold uppercase">
+                              {q.latest_submission.programming_language || 'code'}
+                            </span>
+                            {' • '}
+                            {new Date(q.latest_submission.submitted_at).toLocaleTimeString()}
+                            {typeof q.latest_submission.tests_total === 'number' &&
+                              q.latest_submission.tests_total > 0 && (
+                                <>
+                                  {' • '}
+                                  {q.latest_submission.tests_passed ?? 0}/{q.latest_submission.tests_total} tests
+                                </>
+                              )}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1013,26 +1299,47 @@ export const TechnicalCodingInterviewerPanel: React.FC<TechnicalCodingInterviewe
                           onClick={() => handlePublish(q.id)}
                           className="px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center gap-1 shadow-2xs"
                         >
-                          <Send className="h-3.5 w-3.5" />
-                          <span>Publish</span>
+                          {(q.submission_state || 'NOT_SUBMITTED') !== 'NOT_SUBMITTED' ? (
+                            <>
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>Republish</span>
+                            </>
+                          ) : (
+                            <>
+                              <Send className="h-3.5 w-3.5" />
+                              <span>Publish</span>
+                            </>
+                          )}
                         </button>
                       ) : isSuperseded ? (
                         <button
                           onClick={() => handlePublish(q.id)}
                           className="px-3 py-1.5 text-xs font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors flex items-center gap-1 shadow-2xs"
-                          title="Reopen previous question"
+                          title={(q.submission_state || 'NOT_SUBMITTED') !== 'NOT_SUBMITTED' ? 'Republish question to candidate' : 'Reopen previous question'}
                         >
                           <RotateCcw className="h-3 w-3" />
-                          <span>Reopen</span>
+                          <span>{(q.submission_state || 'NOT_SUBMITTED') !== 'NOT_SUBMITTED' ? 'Republish' : 'Reopen'}</span>
                         </button>
                       ) : isPub ? (
-                        <button
-                          onClick={() => handleUnpublish(q.id)}
-                          className="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 transition-colors flex items-center gap-1"
-                        >
-                          <Pause className="h-3.5 w-3.5" />
-                          <span>Unpublish</span>
-                        </button>
+                        <>
+                          {(q.submission_state || 'NOT_SUBMITTED') !== 'NOT_SUBMITTED' && (
+                            <button
+                              onClick={() => handlePublish(q.id)}
+                              className="px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center gap-1 shadow-2xs"
+                              title="Republish question to candidate"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>Republish</span>
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleUnpublish(q.id)}
+                            className="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 transition-colors flex items-center gap-1"
+                          >
+                            <Pause className="h-3.5 w-3.5" />
+                            <span>Unpublish</span>
+                          </button>
+                        </>
                       ) : null}
 
                       {/* Delete (only allowed if not published) */}
