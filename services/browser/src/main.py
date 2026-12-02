@@ -16,7 +16,15 @@ from services.browser.src.config import config
 from services.browser.src.worker.browser_manager import get_browser_manager, ManagerState
 from services.browser.src.worker.session_allocator import CapacityError, AllocationTimeoutError
 
-app = FastAPI(title="Voicebot Browser Microservice", version="1.0.0")
+_is_production = os.getenv("ENVIRONMENT", "development").strip().lower() in {"production", "prod"}
+
+app = FastAPI(
+    title="Voicebot Browser Microservice",
+    version="1.0.0",
+    docs_url=None if _is_production else "/docs",
+    redoc_url=None if _is_production else "/redoc",
+    openapi_url=None if _is_production else "/openapi.json",
+)
 
 # Session process tracker for active browser bots (Phase 1 fallback)
 active_bots: Dict[str, Any] = {}

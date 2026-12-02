@@ -53,10 +53,15 @@ class AllowAllWebSocketOriginsMiddleware:
             scope["headers"] = headers
         await self.app(scope, receive, send)
 
+_is_production = os.getenv("ENVIRONMENT", "development").strip().lower() in {"production", "prod"}
+
 app = FastAPI(
     title="Voicebot Platform API",
     description="Unified AI Mock Interviewer & Copilot Backend API",
-    version="1.0.0"
+    version="1.0.0",
+    docs_url=None if _is_production else "/docs",
+    redoc_url=None if _is_production else "/redoc",
+    openapi_url=None if _is_production else "/openapi.json",
 )
 
 @app.exception_handler(RequestValidationError)
