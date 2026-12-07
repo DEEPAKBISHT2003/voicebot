@@ -70,7 +70,8 @@ app = FastAPI(
     title="Voicebot Platform API",
     description="Unified AI Mock Interviewer & Copilot Backend API",
     version="1.0.0",
-    docs_url=None if _is_production else "/docs",
+    # docs_url=None if _is_production else "/docs",
+    docs_url=None,
     redoc_url=None if _is_production else "/redoc",
     openapi_url=None if _is_production else "/openapi.json",
 )
