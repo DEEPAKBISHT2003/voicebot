@@ -1,7 +1,9 @@
 import asyncio
+import json
 import os
 import sys
 from typing import Optional
+from urllib.parse import parse_qs, urlparse
 from playwright.async_api import Page
 from loguru import logger
 
@@ -30,9 +32,35 @@ with open(_AUDIO_BRIDGE_JS_PATH, "r", encoding="utf-8") as _f:
     UNIFIED_BROWSER_AUDIO_JS = _f.read()
 
 
+def _attach_internal_ws_token(ws_url: str) -> str:
+    """Attach a session-scoped HMAC internal_token to audio_stream / observer WS URLs."""
+    if not ws_url or "internal_token=" in ws_url:
+        return ws_url
+    try:
+        from services.browser.src.security import create_internal_ws_token
+        parsed = urlparse(ws_url)
+        parts = [p for p in parsed.path.split("/") if p]
+        session_id = parts[-1] if parts else ""
+        qs = parse_qs(parsed.query)
+        mode = (qs.get("mode") or ["audio_stream"])[0]
+        if session_id:
+            tok = create_internal_ws_token(session_id, mode)
+            if tok:
+                sep = "&" if "?" in ws_url else "?"
+                return f"{ws_url}{sep}internal_token={tok}"
+    except Exception:
+        pass
+    return ws_url
+
+
+def _format_audio_js(ws_url: str) -> str:
+    safe_url = _attach_internal_ws_token(ws_url)
+    return UNIFIED_BROWSER_AUDIO_JS.replace('"%WS_URL%"', json.dumps(safe_url))
+
+
 async def periodic_injector(page: Page, ws_url: str) -> None:
     """Periodically re-injects the WebRTC / audio processor script into all frames."""
-    formatted_js = UNIFIED_BROWSER_AUDIO_JS.replace("%WS_URL%", ws_url)
+    formatted_js = _format_audio_js(ws_url)
     logger.info("[TeamsBot] Started background periodic JS interceptor injector.")
     while True:
         try:
@@ -147,13 +175,13 @@ class AudioBridge:
     """Manages audio bridge script formatting, periodic frame injection, and WebSocket proxying."""
 
     def __init__(self, browser_ws_url: str):
-        self.browser_ws_url = browser_ws_url
+        self.browser_ws_url = _attach_internal_ws_token(browser_ws_url)
         self.injector_task: Optional[asyncio.Task] = None
         self.proxy_server = None
 
     def get_formatted_js(self) -> str:
-        """Return the browser audio bridge JavaScript with the WebSocket URL interpolated."""
-        return UNIFIED_BROWSER_AUDIO_JS.replace("%WS_URL%", self.browser_ws_url)
+        """Return the browser audio bridge JavaScript with the WebSocket URL safely encoded."""
+        return _format_audio_js(self.browser_ws_url)
 
     async def setup_proxy_if_needed(self, use_shared_namespace: bool = USE_SHARED_NAMESPACE) -> None:
         """Start local TCP AudioProxy if not using container shared network namespace."""

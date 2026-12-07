@@ -204,7 +204,11 @@ class SessionAllocator:
         Allocates a session to an eligible BrowserWorker.
         Uses atomic two-phase reservation with bounded FIFO fallback queuing.
         """
-        # Check for duplicate session ID
+        worker: Optional[WorkerInfo] = None
+        reservation: Optional[Reservation] = None
+
+        # PHASE 1: Atomic duplicate check + reservation under single lock
+        scale_task = None
         async with self._lock:
             if session_id in self._session_to_worker:
                 loc = self._session_to_worker[session_id]
@@ -215,12 +219,6 @@ class SessionAllocator:
                 existing = self._session_history[session_id]
                 raise ValueError(f"Session {session_id} already exists in historical records (state={existing.state}). Session ID reuse is prohibited.")
 
-        worker: Optional[WorkerInfo] = None
-        reservation: Optional[Reservation] = None
-
-        # PHASE 1: Reservation under lock
-        scale_task = None
-        async with self._lock:
             worker = self._select_least_loaded_worker()
             if worker:
                 reservation = self._create_reservation_under_lock(session_id, worker)
@@ -234,6 +232,8 @@ class SessionAllocator:
             new_worker = await scale_task
             if new_worker and new_worker.is_eligible:
                 async with self._lock:
+                    if session_id in self._session_to_worker or self.is_session_reserved(session_id) or session_id in self._session_history:
+                        raise ValueError(f"Session '{session_id}' was concurrently allocated.")
                     if new_worker.is_eligible:
                         worker = new_worker
                         reservation = self._create_reservation_under_lock(session_id, worker)

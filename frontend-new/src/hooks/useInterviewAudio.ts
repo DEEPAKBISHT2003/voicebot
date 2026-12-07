@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import api from '../api/axios';
 
 export type AudioConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -47,8 +48,13 @@ export const useInterviewAudio = (sessionId: string | null) => {
     setError(null);
 
     try {
-      // 1. Establish WebSocket Connection
-      const wsUrl = getWebSocketUrl(sessionId);
+      // 1. Obtain short-lived, single-use WebSocket authentication ticket
+      const ticketRes = await api.post<{ ticket: string }>(`/interviews/${sessionId}/ws-ticket`);
+      const ticket = ticketRes.data.ticket;
+
+      // 2. Establish WebSocket Connection
+      const baseWsUrl = getWebSocketUrl(sessionId);
+      const wsUrl = `${baseWsUrl}?ticket=${encodeURIComponent(ticket)}`;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       socketRef.current = ws;

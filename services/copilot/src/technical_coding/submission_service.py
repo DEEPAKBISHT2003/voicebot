@@ -701,10 +701,15 @@ class TechnicalSubmissionService:
                 q_uuid = pub_q.id
 
         # 5. Check idempotency BEFORE acquiring slot
+        # Derive execution_contract authoritatively from server-side question record
+        from services.copilot.src.technical_coding.models import TechnicalCodingQuestionModel
+        q_record = await TechnicalCodingQuestionModel.get_or_none(id=q_uuid)
+        server_contract = getattr(q_record, "execution_contract", None) if q_record else None
+        contract = (server_contract or ExecutionContract.FUNCTION.value).strip().lower()
+
         submission = None
         is_replay = False
         clean_key = idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None
-        contract = (execution_contract or ExecutionContract.FUNCTION.value).strip().lower()
         clean_lang = runtime_registry.normalize_language_id(language)
         if not clean_lang or runtime_registry.is_disallowed_submission_identifier(language):
             raise HTTPException(

@@ -13,7 +13,14 @@ from services.copilot.src.api.deps import get_copilot_repo, get_copilot_sessions
 from services.copilot.src.services.repository import CopilotRepository
 from services.copilot.src.engine.session import CopilotSessionEngine
 from services.copilot.src.core.config import Settings
-from services.auth.src.deps import get_current_user
+from services.auth.src.deps import get_current_user, require_admin
+from services.auth.src.internal_auth import (
+    get_internal_service_headers,
+    validate_meeting_url,
+    validate_strict_uuid,
+    verify_internal_service_token,
+    verify_internal_ws_token,
+)
 from services.copilot.src.auth import (
     SessionPermission,
     authorize_session_access,
@@ -122,6 +129,18 @@ async def start_copilot(
                             status_code=409,
                             detail=f"An active interview session is already in progress ({sid}). Please resume or end the existing session before starting a new one."
                         )
+
+        # Prevent session ownership hijacking when client supplies an explicit session_id
+        if req.session_id:
+            safe_req_sid = validate_strict_uuid(req.session_id, field_name="session_id")
+            existing_rec = await resolve_session_record(safe_req_sid, active_sessions=active_sessions, repo=repo)
+            if existing_rec is not None:
+                await authorize_session_access(
+                    current_user,
+                    existing_rec,
+                    SessionPermission.LIFECYCLE_CONTROLS,
+                    session_id=safe_req_sid,
+                )
 
         # Determine technical coding configuration
         is_tech_enabled = False
@@ -482,8 +501,11 @@ async def execute_service_off_teardown(
         browser_url = os.getenv("BROWSER_SERVICE_URL", os.getenv("BROWSER_URL", "http://browser-service:8002"))
         try:
             import httpx
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.post(f"{browser_url}/service-off", json={"session_id": session_id})
+            async with httpx.AsyncClient(timeout=8.0, headers=get_internal_service_headers()) as client:
+                resp = await client.post(
+                    f"{browser_url}/service-off",
+                    json={"session_id": session_id},
+                )
                 logger.info(f"[CopilotServiceOff] Browser service response: {resp.status_code}")
         except Exception as be:
             logger.warning(f"[CopilotServiceOff] Notification to browser-service failed or skipped ({be}); checking local bot process...")
@@ -614,7 +636,7 @@ class ServiceOffInternalRequest(BaseModel):
     reason: Optional[str] = "bot_alone_60s"
 
 
-@router.post("/{session_id}/service-off-internal")
+@router.post("/{session_id}/service-off-internal", dependencies=[Depends(verify_internal_service_token)])
 async def service_off_internal(
     session_id: str,
     req: Optional[ServiceOffInternalRequest] = None,
@@ -626,9 +648,10 @@ async def service_off_internal(
     when auto-disconnect triggers (e.g. 60 seconds alone).
     Invokes the EXACT same teardown path as manual Disconnect.
     """
+    safe_sid = validate_strict_uuid(session_id)
     reason = req.reason if req and req.reason else "bot_alone_60s"
     return await execute_service_off_teardown(
-        session_id=session_id,
+        session_id=safe_sid,
         active_sessions=active_sessions,
         repo=repo,
         reason=reason
@@ -663,7 +686,8 @@ async def service_off_copilot(
 
 @router.get("/usage/balance")
 async def get_usage_balance(
-    force_refresh: bool = False
+    force_refresh: bool = False,
+    current_admin=Depends(require_admin),
 ):
     """
     Retrieve current DeepSeek credit/account balance with 60-second in-memory TTL caching.
@@ -689,6 +713,7 @@ async def get_usage_summary(
     end_date: Optional[str] = None,
     preset: Optional[str] = None,
     timezone: Optional[str] = None,
+    current_admin=Depends(require_admin),
 ):
     """
     Dashboard-level global usage totals across all sessions and stages,
@@ -716,6 +741,7 @@ async def get_usage_sessions(
     end_date: Optional[str] = None,
     preset: Optional[str] = None,
     timezone: Optional[str] = None,
+    current_admin=Depends(require_admin),
 ):
     """
     Paginated session-level usage rollups including meeting duration, tokens, cost, and LLM call counts,
@@ -743,14 +769,20 @@ async def get_usage_sessions(
 
 @router.get("/usage/sessions/{session_id}")
 async def get_session_usage_detail(
-    session_id: str
+    session_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
 ):
     """
     Detailed session breakdown with stage-level aggregation and chronological immutable LLM call records.
     """
+    safe_sid = validate_strict_uuid(session_id)
+    sess_rec = await resolve_session_record(safe_sid, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.VIEW_INTERVIEW, session_id=safe_sid)
     try:
         from services.copilot.src.services.dashboard_service import dashboard_service
-        detail = await dashboard_service.get_session_usage_detail(session_id)
+        detail = await dashboard_service.get_session_usage_detail(safe_sid)
         if detail is None:
             raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
         return detail
@@ -1235,10 +1267,26 @@ def _check_copilot_session_ownership(parent: CopilotSessionModel, current_user: 
     if not is_admin:
         owner_id = str(parent.user_id or "") if parent.user_id else None
         owner_email = parent.organizer_email
+        # Deny-by-default: unowned legacy sessions must fail closed
+        if not owner_id and not owner_email:
+            raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
         if owner_id and owner_id != user_id_str:
             raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
         if owner_email and owner_email.strip().lower() != (user_email or "").strip().lower():
             raise HTTPException(status_code=403, detail="You do not have permission to view this session.")
+
+
+async def _authorize_technical_coding_view(parent: CopilotSessionModel, current_user: Any) -> None:
+    """Allow OWNER/ADMIN via _check_copilot_session_ownership, plus active CO_INTERVIEWER participants for view."""
+    try:
+        _check_copilot_session_ownership(parent, current_user, action="view")
+    except HTTPException as exc:
+        if exc.status_code == 403 and current_user and getattr(current_user, "id", None):
+            from services.copilot.src.auth.session_auth import _find_active_participant
+            participant = await _find_active_participant(str(parent.session_id), current_user.id)
+            if participant is not None:
+                return
+        raise
 
 
 @router.post("/technical-coding/candidate/validate", response_model=CandidateTokenValidationResponse)
@@ -1393,7 +1441,7 @@ async def get_technical_coding_session(
         raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
 
     # RBAC & Ownership Enforcement (Consistent with get_copilot_session)
-    _check_copilot_session_ownership(parent, current_user, action="view")
+    await _authorize_technical_coding_view(parent, current_user)
 
     tech_session = await TechnicalSessionService.get_technical_session(sid_uuid)
     if not tech_session:
@@ -1522,7 +1570,7 @@ async def get_candidate_access_link_status(
     if not parent:
         raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
 
-    _check_copilot_session_ownership(parent, current_user, action="view")
+    await _authorize_technical_coding_view(parent, current_user)
 
     if not parent.technical_coding_enabled:
         return {
@@ -1620,7 +1668,7 @@ async def list_technical_coding_questions(
     if not parent:
         raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
 
-    _check_copilot_session_ownership(parent, current_user, action="view")
+    await _authorize_technical_coding_view(parent, current_user)
 
     tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
     if not tech_sess:
@@ -1649,7 +1697,7 @@ async def recommend_next_technical_coding_question(
     if not parent:
         raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
 
-    _check_copilot_session_ownership(parent, current_user, action="view")
+    await _authorize_technical_coding_view(parent, current_user)
 
     tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
     if not tech_sess:
@@ -1676,7 +1724,7 @@ async def get_technical_coding_question_detail(
     if not parent:
         raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
 
-    _check_copilot_session_ownership(parent, current_user, action="view")
+    await _authorize_technical_coding_view(parent, current_user)
 
     tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
     if not tech_sess:
@@ -1948,7 +1996,7 @@ async def get_submission_qualitative_evaluation(
     if not parent:
         raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
 
-    _check_copilot_session_ownership(parent, current_user, action="view")
+    await _authorize_technical_coding_view(parent, current_user)
 
     tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
     if not tech_sess:
@@ -2074,7 +2122,7 @@ async def get_session_evaluations_summary(
     if not parent:
         raise HTTPException(status_code=404, detail=f"Copilot session not found: {session_id}")
 
-    _check_copilot_session_ownership(parent, current_user, action="view")
+    await _authorize_technical_coding_view(parent, current_user)
 
     tech_sess = await TechnicalCodingSessionModel.get_or_none(copilot_session=parent)
     if not tech_sess:
@@ -2219,10 +2267,10 @@ async def interviewer_technical_coding_websocket(
         await websocket.close(code=4001, reason="Missing authentication token")
         return
 
-    # Validate JWT Bearer token
+    # Validate JWT Bearer token & active server-side session
     try:
         from services.auth.src.security import decode_access_token
-        from services.auth.src.models.user import UserModel
+        from services.auth.src.models.user import UserModel, UserSessionModel
         payload = decode_access_token(auth_token.strip())
         user_id = payload.get("sub")
         if not user_id:
@@ -2232,6 +2280,12 @@ async def interviewer_technical_coding_websocket(
         if not user or not user.is_active:
             await websocket.close(code=4003, reason="User inactive or not found")
             return
+        tok_session_id = payload.get("session_id")
+        if tok_session_id:
+            user_sess = await UserSessionModel.get_or_none(session_id=tok_session_id, user_id=user.id)
+            if not user_sess or not user_sess.is_active:
+                await websocket.close(code=4001, reason="Session revoked or logged out")
+                return
     except Exception as auth_err:
         logger.warning(f"[InterviewerWS] JWT validation failed: {auth_err}")
         await websocket.close(code=4001, reason="Invalid authentication token")
@@ -2251,7 +2305,7 @@ async def interviewer_technical_coding_websocket(
         return
 
     try:
-        _check_copilot_session_ownership(parent, user, action="view")
+        await _authorize_technical_coding_view(parent, user)
     except HTTPException as forbidden_err:
         logger.warning(f"[InterviewerWS] Ownership check rejected user {user.id} on session {session_id}")
         await websocket.close(code=4003, reason="Forbidden: you do not own this session")
@@ -2285,6 +2339,16 @@ async def interviewer_technical_coding_websocket(
 # Candidate Public Question & Real-Time Sync Endpoints
 # ------------------------------------------------------------------------------
 
+@router.post("/technical-coding/candidate/question", response_model=Optional[CandidateQuestionResponse])
+async def post_candidate_published_question(
+    req: CandidateTokenValidationRequest,
+    request: Request = None,
+    response: Response = None,
+):
+    """Fetch currently published question with token in POST JSON body (avoids URL/log exposure)."""
+    return await get_candidate_published_question(token=req.token, request=request, response=response)
+
+
 @router.get("/technical-coding/candidate/question", response_model=Optional[CandidateQuestionResponse])
 async def get_candidate_published_question(
     token: str = Query(..., min_length=16, max_length=256),
@@ -2294,11 +2358,21 @@ async def get_candidate_published_question(
     """
     Public candidate endpoint to fetch the currently published question.
     - Authenticated exclusively via candidate access token.
+    - Protected against token enumeration via sliding-window rate limiting.
     - Strictly sanitized: never reveals hidden tests, solutions, or rubric.
     - Sets Cache-Control: no-store, no-cache.
     """
+    client_ip = extract_client_ip(request) if request else "127.0.0.1"
+    is_limited, retry_after = candidate_rate_limiter.is_rate_limited(client_ip)
+    if is_limited:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed validation attempts. Please try again after {retry_after} seconds.",
+        )
+
     auth_res = await TechnicalSessionService.validate_candidate_token(token)
     if not auth_res.get("valid"):
+        candidate_rate_limiter.record_failure(client_ip)
         status_val = auth_res.get("status", "INVALID")
         if status_val == "EXPIRED":
             raise HTTPException(status_code=400, detail="This candidate access link has expired")
@@ -2550,6 +2624,7 @@ async def join_meeting(
     """
     sess_rec = await resolve_session_record(session_id, active_sessions=active_sessions, repo=repo)
     await authorize_session_access(current_user, sess_rec, SessionPermission.LIFECYCLE_CONTROLS, session_id=session_id)
+    validated_meeting_url = validate_meeting_url(req.meeting_url)
     import os
     import sys
     import subprocess
@@ -2563,10 +2638,11 @@ async def join_meeting(
                 f"{browser_url}/join-meeting",
                 json={
                     "session_id": session_id,
-                    "meeting_url": req.meeting_url,
+                    "meeting_url": validated_meeting_url,
                     "bot_role": req.bot_role,
                     "bot_name": req.bot_name
-                }
+                },
+                headers=get_internal_service_headers(),
             )
             if resp.status_code == 200:
                 logger.info(f"[TeamsBot] Successfully delegated bot spawning to browser-service at {browser_url}")
@@ -2609,19 +2685,29 @@ class NativeCaptionEventRequest(BaseModel):
 async def post_native_caption(
     session_id: str,
     req: NativeCaptionEventRequest,
+    internal_token: Optional[str] = Query(None),
+    x_internal_service_token: Optional[str] = Header(None, alias="X-Internal-Service-Token"),
     active_sessions: Dict[str, Any] = Depends(get_copilot_sessions)
 ):
     """
     HTTP REST fallback endpoint for Teams Native Live Caption transport.
-    Validates the session, schema, logs the event, and appends to in-memory runtime and disk artifacts.
-    CRITICAL: Does NOT invoke engine.add_message() and does NOT trigger evaluation or candidate scoring.
+    Requires either X-Internal-Service-Token header or session-scoped internal_token HMAC.
     """
     import uuid
     import json
+    import hmac as _hmac
+    from services.auth.src.internal_auth import get_internal_service_token
+
+    safe_sid = validate_strict_uuid(session_id)
+    expected_svc = get_internal_service_token()
+    has_svc_header = bool(expected_svc and x_internal_service_token and _hmac.compare_digest(x_internal_service_token.strip(), expected_svc))
+    has_ws_hmac = verify_internal_ws_token(internal_token, session_id=safe_sid, mode="native_captions")
+    if not has_svc_header and not has_ws_hmac:
+        raise HTTPException(status_code=401, detail="Invalid or missing internal authentication token.")
 
     # Guard against inactive, completed, or Service Off sessions
-    sess = active_sessions.get(session_id)
-    is_service_off = os.path.exists(os.path.join("interviews", session_id, "service_off.flag"))
+    sess = active_sessions.get(safe_sid)
+    is_service_off = os.path.exists(os.path.join("interviews", safe_sid, "service_off.flag"))
     if sess:
         is_service_off = is_service_off or sess.get("service_off", False)
         is_completed = bool(sess.get("final_report")) or (sess.get("is_active") is False)

@@ -15,7 +15,7 @@ import {
   ChevronRight,
   X,
 } from 'lucide-react';
-import { listInterviews, getRecordingUrl, getResumeUrl } from '../api/interview';
+import { listInterviews, downloadAuthenticatedMedia, fetchAuthenticatedAudioBlobUrl } from '../api/interview';
 import type { InterviewSession, PaginatedInterviewsResponse, ListInterviewsParams } from '../types';
 import type { AnalyticsDatePreset } from '../types/analytics';
 import { useAuth } from '../context/AuthContext';
@@ -815,22 +815,22 @@ export const InterviewsList: React.FC = () => {
                   <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
                   Open Full Dossier
                 </Button>
-                <a
-                  href={getResumeUrl(selectedSession.session_id)}
-                  download
+                <button
+                  type="button"
+                  onClick={() => downloadAuthenticatedMedia(selectedSession.session_id, 'resume', 'resume')}
                   className="inline-flex items-center justify-center font-medium rounded-lg transition-colors border border-border-gray bg-white text-primary hover:bg-secondary px-3 py-1.5 text-xs"
                 >
                   <FileText className="h-3.5 w-3.5 mr-1.5" />
                   Download Resume
-                </a>
-                <a
-                  href={getRecordingUrl(selectedSession.session_id)}
-                  download
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadAuthenticatedMedia(selectedSession.session_id, 'recording', 'recording.wav')}
                   className="inline-flex items-center justify-center font-medium rounded-lg transition-colors border border-border-gray bg-white text-primary hover:bg-secondary px-3 py-1.5 text-xs"
                 >
                   <FileAudio className="h-3.5 w-3.5 mr-1.5" />
                   Download Audio
-                </a>
+                </button>
               </div>
             </div>
           }
@@ -870,10 +870,25 @@ export const InterviewsList: React.FC = () => {
                   <FileAudio className="inline h-3.5 w-3.5 mr-1.5 -mt-0.5" />
                   Interview Recording
                 </span>
+                <button
+                  type="button"
+                  onClick={async (e) => {
+                    const container = e.currentTarget.parentElement;
+                    const audio = container?.querySelector('audio');
+                    if (audio && !audio.dataset.loaded) {
+                      const blobUrl = await fetchAuthenticatedAudioBlobUrl(selectedSession.session_id);
+                      audio.src = blobUrl;
+                      audio.dataset.loaded = 'true';
+                      audio.play().catch(() => {});
+                    }
+                  }}
+                  className="text-xs text-primary underline mb-1 block"
+                >
+                  Load Recording
+                </button>
                 <audio
                   controls
                   preload="none"
-                  src={getRecordingUrl(selectedSession.session_id)}
                   className="w-full h-10 rounded-lg"
                 >
                   Your browser does not support the audio element.
@@ -886,15 +901,14 @@ export const InterviewsList: React.FC = () => {
                   <FileText className="inline h-3.5 w-3.5 mr-1.5 -mt-0.5" />
                   Candidate Resume
                 </span>
-                <a
-                  href={getResumeUrl(selectedSession.session_id)}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <button
+                  type="button"
+                  onClick={() => downloadAuthenticatedMedia(selectedSession.session_id, 'resume', 'resume', true)}
                   className="inline-flex items-center justify-center font-medium rounded-lg transition-colors border border-border-gray bg-white text-primary hover:bg-secondary px-4 py-2 text-sm w-full"
                 >
                   <Eye className="h-3.5 w-3.5 mr-1.5" />
                   View Resume
-                </a>
+                </button>
               </div>
             </div>
 

@@ -6,6 +6,7 @@ import datetime
 from typing import List, Dict, Any, Set, Tuple, Optional
 from openai import AsyncOpenAI
 from loguru import logger
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.repository import CopilotRepository
 from services.copilot.src.services.evaluation import CandidateEvaluationService
@@ -1750,19 +1751,19 @@ class CopilotSessionEngine:
 Analyze the following recent interview conversation and determine if a NEW completed Interviewer Question + Candidate Answer pair has occurred.
 
 Target Job Description:
-{self.jd.strip() if self.jd else "N/A"}
+{wrap_untrusted_data("job_description", self.jd.strip() if self.jd else "N/A")}
 
 Candidate Resume:
-{self.resume.strip() if self.resume else "N/A"}
+{wrap_untrusted_data("candidate_resume", self.resume.strip() if self.resume else "N/A")}
 
 Known Participants and Roles:
-{participants_summary}
+{wrap_untrusted_data("participants_summary", participants_summary)}
 
 Previously Processed Q/A Pairs (DO NOT re-detect these):
-{previously_processed_summary}
+{wrap_untrusted_data("previously_processed_qa_pairs", previously_processed_summary)}
 
 Recent Conversation Turns:
-{turns_text}
+{wrap_untrusted_data("recent_conversation_turns", turns_text)}
 
 CRITICAL RULES:
 1. An Interviewer asks technical questions, and a Candidate provides answers.
@@ -1806,6 +1807,7 @@ Or when no complete Q/A exists:
             chat_completion = await self.client.chat.completions.create(
                 model=self.model,
                 messages=[
+                    {"role": "system", "content": harden_system_prompt("You are an expert conversational analyst evaluating a live technical interview.")},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.1,

@@ -7,6 +7,7 @@ from typing import Dict, Any, List, Optional, Union
 import uuid
 from openai import AsyncOpenAI
 from loguru import logger
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from datetime import datetime, timezone
 from services.copilot.src.services.usage_service import usage_service
@@ -363,20 +364,20 @@ An interviewer has just asked a technical question and the candidate provided an
 INPUT CONTEXT:
 
 [INTERVIEWER QUESTION]
-{question.strip()}
+{wrap_untrusted_data("interviewer_question", question.strip())}
 
 [CANDIDATE ANSWER]
-{answer.strip()}
+{wrap_untrusted_data("candidate_answer", answer.strip())}
 
 [CANDIDATE RESUME]
-{resume.strip() if resume else "None provided"}
+{wrap_untrusted_data("candidate_resume", resume.strip() if resume else "None provided")}
 
 [TARGET JOB DESCRIPTION]
-{jd.strip() if jd else "N/A"}
+{wrap_untrusted_data("job_description", jd.strip() if jd else "N/A")}
 
 [CURRENT INTERVIEW STATE]
-- Current Active Topic: {current_topic or "General / Introduction"}
-- Previously Covered Skills: {covered_so_far if covered_so_far else "None"}
+- Current Active Topic: {wrap_untrusted_data("current_topic", current_topic or "General / Introduction")}
+- Previously Covered Skills: {wrap_untrusted_data("covered_skills", covered_so_far if covered_so_far else "None")}
 
 ────────────────────────────────────────────────────────────────
 SECTION 1: TECHNICAL ACCURACY EVALUATION (STRICT ISOLATION RULE)
@@ -504,6 +505,7 @@ Return ONLY valid JSON matching this exact structure:
             chat_completion = await asyncio.wait_for(
                 self.client.chat.completions.create(
                     messages=[
+                        {"role": "system", "content": harden_system_prompt("You are an expert AI interview system conducting simultaneous post-Q/A analysis.")},
                         {"role": "user", "content": prompt}
                     ],
                     model=self.model,

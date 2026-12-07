@@ -992,20 +992,26 @@ class TeamsMeeting:
             with open(js_path, "r", encoding="utf-8") as f:
                 js_content = f.read()
 
-            # Determine WS and HTTP URLs
-            ws_base = self.browser_ws_url.split("?")[0] if self.browser_ws_url else f"ws://localhost:8000/api/ws/copilot/{self.session_id}"
-            if not ws_base.endswith(self.session_id):
-                ws_base = f"ws://localhost:8000/api/ws/copilot/{self.session_id}"
-            ws_url = f"{ws_base}?mode=native_captions"
+            # Determine WS and HTTP URLs with session-scoped internal HMAC token
+            import json as _json
+            from services.browser.src.security import create_internal_ws_token, validate_session_id
+            safe_sid = validate_session_id(self.session_id)
+            ws_base = self.browser_ws_url.split("?")[0] if self.browser_ws_url else f"ws://localhost:8000/api/ws/copilot/{safe_sid}"
+            if not ws_base.endswith(safe_sid):
+                ws_base = f"ws://localhost:8000/api/ws/copilot/{safe_sid}"
+            ws_token = create_internal_ws_token(safe_sid, "native_captions")
+            ws_url = f"{ws_base}?mode=native_captions" + (f"&internal_token={ws_token}" if ws_token else "")
 
             http_base = ws_base.replace("ws://", "http://").replace("wss://", "https://")
-            http_url = http_base.replace("/api/ws/copilot/", "/api/copilot/") + "/native-captions"
+            http_url = http_base.replace("/api/ws/copilot/", "/api/copilot/") + "/native-captions" + (
+                f"?internal_token={ws_token}" if ws_token else ""
+            )
 
             formatted_js = (
                 js_content
-                .replace("%SESSION_ID%", self.session_id)
-                .replace("%WS_URL%", ws_url)
-                .replace("%HTTP_URL%", http_url)
+                .replace('"%SESSION_ID%"', _json.dumps(safe_sid))
+                .replace('"%WS_URL%"', _json.dumps(ws_url))
+                .replace('"%HTTP_URL%"', _json.dumps(http_url))
             )
 
             # Inject into page and all frames
@@ -1239,10 +1245,14 @@ class TeamsMeeting:
         backend_base = os.getenv("BACKEND_HTTP_URL", os.getenv("BACKEND_URL", "http://localhost:8000"))
         try:
             import httpx
+            from services.browser.src.security import get_internal_service_token
+            internal_tok = get_internal_service_token()
+            headers = {"X-Internal-Service-Token": internal_tok} if internal_tok else {}
             async with httpx.AsyncClient(timeout=4.0) as client:
                 resp = await client.post(
                     f"{backend_base}/api/copilot/{self.session_id}/service-off-internal",
-                    json={"session_id": self.session_id, "reason": reason}
+                    json={"session_id": self.session_id, "reason": reason},
+                    headers=headers,
                 )
                 logger.info(f"[AutoDisconnect] Backend service-off-internal response: {resp.status_code}")
         except Exception as be:

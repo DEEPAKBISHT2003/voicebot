@@ -621,8 +621,9 @@ export const controlTechnicalCodingRound = async (
 export const getCandidatePublishedQuestion = async (
   token: string
 ): Promise<CandidateQuestion | null> => {
-  const res = await axios.get<CandidateQuestion | null>(
-    `/api/copilot/technical-coding/candidate/question?token=${encodeURIComponent(token)}`
+  const res = await axios.post<CandidateQuestion | null>(
+    '/api/copilot/technical-coding/candidate/question',
+    { token }
   );
   return res.data;
 };

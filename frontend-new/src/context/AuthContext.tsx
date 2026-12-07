@@ -35,12 +35,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
     localStorage.removeItem('voicebot_token');
+    sessionStorage.removeItem('candidate_tech_token');
     setToken(null);
     setUser(null);
     if (notice) {
       sessionStorage.setItem('auth_expired_notice', notice);
     }
   }, []);
+
+  // Synchronize login/logout across browser tabs via storage events
+  useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key === 'voicebot_token') {
+        if (!event.newValue) {
+          setToken(null);
+          setUser(null);
+        } else if (event.newValue !== token) {
+          setToken(event.newValue);
+        }
+      }
+    };
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, [token]);
 
   const login = (newToken: string, role: 'ADMIN' | 'USER', email: string, id: string, name?: string) => {
     localStorage.setItem('voicebot_token', newToken);

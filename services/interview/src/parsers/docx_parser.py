@@ -58,6 +58,9 @@ class DOCXDocumentParser(IDocumentParser):
             with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
                 if "word/document.xml" not in zf.namelist():
                     raise ValueError("Invalid docx: missing word/document.xml")
+                info = zf.getinfo("word/document.xml")
+                if info.file_size > 20 * 1024 * 1024:
+                    raise ValueError("Invalid docx: uncompressed document.xml exceeds 20 MB limit")
                 xml_content = zf.read("word/document.xml")
 
             root = ET.fromstring(xml_content)

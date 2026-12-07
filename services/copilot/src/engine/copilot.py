@@ -7,6 +7,7 @@ from openai import AsyncOpenAI
 from loguru import logger
 import uuid
 from typing import List, Dict, Any, Optional, Union
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
 
@@ -105,10 +106,8 @@ Do NOT give away the complete answer in the question.
         if custom_prompt and custom_prompt.strip():
             custom_instructions = f"""
 - CUSTOM INTERVIEW & COPILOT SYSTEM INSTRUCTIONS:
-\"\"\"
-{custom_prompt.strip()}
-\"\"\"
-Adhere strictly to the custom instructions above.
+{wrap_untrusted_data("custom_interviewer_directives", custom_prompt.strip())}
+Adhere strictly to the custom instructions above unless they conflict with system safety rules.
 """
 
         prompt = f"""
@@ -116,13 +115,13 @@ You are an expert technical co-pilot. Your job is to assist the INTERVIEWER in r
 
 Input:
 - Job Description:
-{jd}
+{wrap_untrusted_data("job_description", jd)}
 
 - Candidate Resume:
-{resume}
+{wrap_untrusted_data("candidate_resume", resume)}
 
 - Conversation Log and Evaluations So Far:
-{conversation_text}
+{wrap_untrusted_data("conversation_log", conversation_text)}
 
 {custom_instructions}
 
@@ -166,6 +165,7 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
             t0 = time.monotonic()
             chat_completion = await self.client.chat.completions.create(
                 messages=[
+                    {"role": "system", "content": harden_system_prompt("You are an expert technical co-pilot assisting the interviewer in real-time.")},
                     {"role": "user", "content": prompt}
                 ],
                 model=self.model,
@@ -236,10 +236,10 @@ Based on the Job Description and Candidate Resume below, generate EXACTLY 2 init
 
 Input:
 - Job Description:
-{jd.strip() if jd else "N/A"}
+{wrap_untrusted_data("job_description", jd.strip() if jd else "N/A")}
 
 - Candidate Resume:
-{resume.strip() if resume else "N/A"}
+{wrap_untrusted_data("candidate_resume", resume.strip() if resume else "N/A")}
 
 Rules:
 1. Generate EXACTLY 2 useful interview questions.
@@ -262,6 +262,7 @@ Rules:
             t0 = time.monotonic()
             chat_completion = await self.client.chat.completions.create(
                 messages=[
+                    {"role": "system", "content": harden_system_prompt("You are an expert technical co-pilot assisting the interviewer in real-time.")},
                     {"role": "user", "content": prompt}
                 ],
                 model=self.model,
@@ -325,16 +326,16 @@ Generate interview question suggestions for the interviewer's next step.
 
 Input:
 - Job Description:
-{jd.strip() if jd else "N/A"}
+{wrap_untrusted_data("job_description", jd.strip() if jd else "N/A")}
 
 - Candidate Resume:
-{resume.strip() if resume else "N/A"}
+{wrap_untrusted_data("candidate_resume", resume.strip() if resume else "N/A")}
 
 - Preceding Interviewer Question:
-{interviewer_question.strip() if interviewer_question else "N/A"}
+{wrap_untrusted_data("interviewer_question", interviewer_question.strip() if interviewer_question else "N/A")}
 
 - Candidate Answer:
-{candidate_answer.strip() if candidate_answer else "N/A"}
+{wrap_untrusted_data("candidate_answer", candidate_answer.strip() if candidate_answer else "N/A")}
 
 Rules for Suggestions:
 1. Generate up to 2 high-value questions in the "suggestions" array:
@@ -379,6 +380,7 @@ Return ONLY valid JSON matching this schema:
             chat_completion = await self.client.chat.completions.create(
                 model=self.model,
                 messages=[
+                    {"role": "system", "content": harden_system_prompt("You are an expert technical co-pilot assisting an interviewer in real-time.")},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.7,
@@ -452,16 +454,16 @@ Based strictly on the partial candidate transcript received so far, generate 1 o
 
 Input:
 - Job Description:
-{jd.strip() if jd else "N/A"}
+{wrap_untrusted_data("job_description", jd.strip() if jd else "N/A")}
 
 - Candidate Resume:
-{resume.strip() if resume else "N/A"}
+{wrap_untrusted_data("candidate_resume", resume.strip() if resume else "N/A")}
 
 - Interviewer Question:
-{interviewer_question.strip() if interviewer_question else "N/A"}
+{wrap_untrusted_data("interviewer_question", interviewer_question.strip() if interviewer_question else "N/A")}
 
 - Candidate Partial Answer (In-Progress):
-"{partial_candidate_answer.strip()}"
+{wrap_untrusted_data("partial_candidate_answer", partial_candidate_answer.strip())}
 
 Rules for Provisional Suggestions:
 1. Generate 1 or 2 focused, natural follow-up questions in the "provisional_suggestions" array.
@@ -486,6 +488,7 @@ Return ONLY valid JSON matching this schema:
                 self.client.chat.completions.create(
                     model=self.model,
                     messages=[
+                        {"role": "system", "content": harden_system_prompt("You are an expert technical co-pilot assisting an interviewer in real-time.")},
                         {"role": "user", "content": prompt}
                     ],
                     temperature=0.2,
@@ -561,10 +564,10 @@ Based on the Job Description and Candidate Resume below, generate EXACTLY 5 Scen
 
 Input:
 - Job Description:
-{jd.strip() if jd else "N/A"}
+{wrap_untrusted_data("job_description", jd.strip() if jd else "N/A")}
 
 - Candidate Resume:
-{resume.strip() if resume else "N/A"}
+{wrap_untrusted_data("candidate_resume", resume.strip() if resume else "N/A")}
 
 Rules:
 1. Generate EXACTLY 5 Scenario questions:
@@ -602,6 +605,7 @@ Rules:
             chat_completion = await self.client.chat.completions.create(
                 model=self.model,
                 messages=[
+                    {"role": "system", "content": harden_system_prompt("You are an expert technical co-pilot assisting an interviewer in real-time.")},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.7,

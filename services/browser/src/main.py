@@ -7,12 +7,17 @@ from dotenv import load_dotenv
 # Load .env file with override to ensure configuration takes precedence over terminal variables
 load_dotenv(override=True)
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
 from loguru import logger
 from typing import Dict, Any
 
 from services.browser.src.config import config
+from services.browser.src.security import (
+    verify_internal_service_token,
+    validate_session_id,
+    validate_meeting_url,
+)
 from services.browser.src.worker.browser_manager import get_browser_manager, ManagerState
 from services.browser.src.worker.session_allocator import CapacityError, AllocationTimeoutError
 
@@ -99,6 +104,12 @@ async def shutdown_browser_service():
 
 @app.get("/health")
 async def health_check():
+    """Minimal unauthenticated liveness check without internal worker pool metadata."""
+    return {"status": "ok", "service": "browser-service"}
+
+
+@app.get("/health/pool", dependencies=[Depends(verify_internal_service_token)])
+async def health_pool_status():
     if config.ENABLE_BROWSER_WORKER_POOL:
         manager = get_browser_manager()
         pool_status = manager.get_pool_status()
@@ -116,15 +127,12 @@ async def health_check():
             active_bots.pop(sid, None)
         return {"status": "ok", "service": "browser-service", "active_bots": len(active_bots)}
 
-@app.post("/join-meeting")
+@app.post("/join-meeting", dependencies=[Depends(verify_internal_service_token)])
 async def join_meeting(req: JoinMeetingRequest):
-    session_id = req.session_id
-    meeting_url = req.meeting_url
+    session_id = validate_session_id(req.session_id)
+    meeting_url = validate_meeting_url(req.meeting_url)
     bot_role = req.bot_role or "interviewer"
     bot_name = req.bot_name or "Mia - Appz Interviewer"
-    
-    if not meeting_url or not meeting_url.strip():
-        raise HTTPException(status_code=400, detail="meeting_url is required")
 
     if config.ENABLE_BROWSER_WORKER_POOL:
         manager = get_browser_manager()
@@ -294,9 +302,9 @@ def _terminate_process_tree(proc: subprocess.Popen) -> None:
                 logger.warning(f"[BrowserService] Direct terminate error for PID {pid}: {pe2}")
 
 
-@app.post("/stop-meeting")
+@app.post("/stop-meeting", dependencies=[Depends(verify_internal_service_token)])
 async def stop_meeting(req: StopMeetingRequest):
-    session_id = req.session_id
+    session_id = validate_session_id(req.session_id)
     if config.ENABLE_BROWSER_WORKER_POOL:
         manager = get_browser_manager()
         res = await manager.stop_session(session_id)
@@ -313,9 +321,9 @@ async def stop_meeting(req: StopMeetingRequest):
         # Idempotent response when already stopped or not tracked
         return {"status": "stopped", "session_id": session_id, "detail": "not_active"}
 
-@app.post("/service-off")
+@app.post("/service-off", dependencies=[Depends(verify_internal_service_token)])
 async def service_off_meeting(req: ServiceOffRequest):
-    session_id = req.session_id
+    session_id = validate_session_id(req.session_id)
     logger.info(f"[BrowserService] Received dedicated /service-off request for session: {session_id}")
 
     # 1. Write the isolated flag file for this specific session in both modes

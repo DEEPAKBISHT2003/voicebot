@@ -11,6 +11,7 @@ from tortoise.exceptions import ConfigurationError, IntegrityError
 from tortoise.transactions import in_transaction
 from loguru import logger
 
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.technical_coding.constants import (
     EvaluationStatus,
@@ -389,25 +390,26 @@ Exact Required JSON Schema:
 
         parts = [
             "=== PROBLEM SPECIFICATION ===",
-            f"Title: {title}",
+            f"Title:\n{wrap_untrusted_data('problem_title', title)}",
             f"Difficulty: {difficulty}",
-            f"Expected Time Complexity: {expected_time}",
-            f"Expected Space Complexity: {expected_space}",
-            f"Description:\n{desc}\n",
+            f"Expected Time Complexity:\n{wrap_untrusted_data('expected_time_complexity', expected_time)}",
+            f"Expected Space Complexity:\n{wrap_untrusted_data('expected_space_complexity', expected_space)}",
+            f"Description:\n{wrap_untrusted_data('problem_description', desc)}\n",
         ]
         if sample_input is not None:
             formatted_input = json.dumps(sample_input, indent=2) if isinstance(sample_input, (list, dict)) else str(sample_input)
-            parts.append(f"Sample Input:\n{formatted_input}\n")
+            parts.append(f"Sample Input:\n{wrap_untrusted_data('sample_input', formatted_input)}\n")
         if expected_output is not None:
             formatted_output = json.dumps(expected_output, indent=2) if isinstance(expected_output, (list, dict)) else str(expected_output)
-            parts.append(f"Expected Output:\n{formatted_output}\n")
+            parts.append(f"Expected Output:\n{wrap_untrusted_data('expected_output', formatted_output)}\n")
         if constraints:
-            parts.append("Constraints:\n" + "\n".join(f"- {c}" for c in constraints) + "\n")
+            formatted_constraints = "\n".join(f"- {c}" for c in constraints)
+            parts.append(f"Constraints:\n{wrap_untrusted_data('problem_constraints', formatted_constraints)}\n")
 
         parts.append("=== CANDIDATE SUBMISSION ===")
         parts.append(f"Programming Language: {programming_language}")
         parts.append(f"Execution Contract: {execution_contract}")
-        parts.append(f"Candidate Source Code:\n```{programming_language}\n{candidate_code}\n```\n")
+        parts.append(f"Candidate Source Code:\n{wrap_untrusted_data('candidate_source_code', candidate_code)}\n")
 
         parts.append("=== DETERMINISTIC TEST RESULTS (FACTUAL GROUND TRUTH) ===")
         if tests_total == 0 or (deterministic_score is None and tests_total == 0):
@@ -421,7 +423,7 @@ Exact Required JSON Schema:
             parts.append(f"Deterministic Correctness Score: {score_str}")
             parts.append(f"Test Cases Passed: {tests_passed} of {tests_total}")
         if error_details:
-            parts.append(f"Execution Errors / Traceback:\n{error_details[:1000]}")
+            parts.append(f"Execution Errors / Traceback:\n{wrap_untrusted_data('execution_error_details', error_details[:1000])}")
 
         parts.append(
             "\nReturn strictly valid JSON with root key 'dimensions' containing numeric scores (0-10) "
@@ -575,7 +577,7 @@ Exact Required JSON Schema:
 
         # 8. Construct prompt & invoke LLM gateway
         t0 = time.monotonic()
-        system_prompt = self._build_system_prompt()
+        system_prompt = harden_system_prompt(self._build_system_prompt())
         user_prompt = self._build_user_prompt(
             question_snapshot=submission.question_snapshot or {},
             programming_language=submission.programming_language,

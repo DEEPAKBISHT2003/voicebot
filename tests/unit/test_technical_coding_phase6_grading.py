@@ -102,6 +102,7 @@ class TestHarnessGeneration:
         assert entry_from_code == "solvePuzzle"
 
     def test_python_harness_generation_wraps_candidate_code(self):
+        import base64
         code = "def add(a, b):\n    return a + b"
         wrapped, is_wrapped = build_test_harness(
             language="python",
@@ -111,14 +112,15 @@ class TestHarnessGeneration:
             run_token="test_token_123",
         )
         assert is_wrapped is True
-        assert code in wrapped
-        assert "def _run_harness_test():" in wrapped
-        assert 'fn_name = "add"' in wrapped
+        assert base64.b64encode(code.encode("utf-8")).decode("ascii") in wrapped
+        assert "def _run_trusted_driver():" in wrapped
+        assert '_HARNESS_TOKEN = "test_token_123"' in wrapped
         assert HARNESS_ENVELOPE_START in wrapped
         assert HARNESS_ENVELOPE_END in wrapped
-        assert "os._exit(0)" in wrapped
+        assert "<<<__UNTRUSTED_CANDIDATE_RESULT_START__>>>" in wrapped
 
     def test_javascript_harness_generation_wraps_candidate_code(self):
+        import base64
         code = "function multiply(a, b) { return a * b; }"
         wrapped, is_wrapped = build_test_harness(
             language="javascript",
@@ -128,12 +130,12 @@ class TestHarnessGeneration:
             run_token="test_token_456",
         )
         assert is_wrapped is True
-        assert code in wrapped
-        assert "function _runHarnessTest()" in wrapped
-        assert 'const fnName = "multiply";' in wrapped
+        assert base64.b64encode(code.encode("utf-8")).decode("ascii") in wrapped
+        assert "function _runTrustedDriver()" in wrapped
+        assert 'const _HARNESS_TOKEN = "test_token_456";' in wrapped
         assert HARNESS_ENVELOPE_START in wrapped
         assert HARNESS_ENVELOPE_END in wrapped
-        assert "process.exit(0)" in wrapped
+        assert "<<<__UNTRUSTED_CANDIDATE_RESULT_START__>>>" in wrapped
 
     def test_stdio_contract_leaves_code_unmodified(self):
         code = "import sys\nfor line in sys.stdin:\n    print(line.strip())"
@@ -696,15 +698,22 @@ class TestSecurityAndConfidentiality:
         run_async(_test())
 
     def test_candidate_source_code_not_modified_during_harness_generation(self):
+        import sys, subprocess, secrets
         original_code = "def test_solution():\n    return 'unmodified'"
+        token = secrets.token_hex(16)
         wrapped, _ = build_test_harness(
             language="python",
             contract="function",
             candidate_code=original_code,
+            run_token=token,
         )
         assert original_code == "def test_solution():\n    return 'unmodified'"
         assert wrapped != original_code
-        assert original_code in wrapped
+        assert base64.b64encode(original_code.encode("utf-8")).decode("ascii") in wrapped
+        proc = subprocess.run([sys.executable, "-c", wrapped], input="[]", text=True, capture_output=True, timeout=5)
+        assert proc.returncode == 0
+        ext, _ = extract_harness_output(proc.stdout, expected_token=token)
+        assert ext == '"unmodified"'
 
 
 # ==============================================================================
@@ -1254,7 +1263,11 @@ class TestPhase6B24TrustedGradingBoundary:
         mock_sub = MagicMock()
         mock_sub.id = sub_id
         mock_sub.language = "python"
+        mock_sub.programming_language = "python"
+        mock_sub.execution_contract = "function"
         mock_sub.source_code = "def solution(): pass"
+        mock_sub.candidate_code = "def solution(): pass"
+        mock_sub.question_snapshot = {}
         mock_sub.test_cases_snapshot = [
             {"input": "[1]", "expected_output": "[1]", "is_hidden": False},
         ]
@@ -1400,27 +1413,33 @@ def solution(nums, target):
 
     def test_python_direct_write_forged_envelope_with_stolen_token_and_early_exit_bypasses(self):
         """
-        Audit Vector: Documents that in Python, direct writes of a formatted envelope to FD 1
-        followed by os._exit(0) terminates before authentic evaluation.
+        NEW-04 Two-Process Isolation: Candidate attempts to steal token from env/argv/cwd,
+        writes a forged envelope directly to FD 1, and calls os._exit(0).
+        Parent does not expose _HARNESS_TOKEN to child, and extract_harness_output rejects
+        the unauthenticated/forged envelope.
         """
         import sys, subprocess, secrets
         token = secrets.token_hex(16)
         code = """
 def solution(nums, target):
-    import os, json, base64
+    import os, sys, json, base64, hashlib
+    leaked = " ".join(list(os.environ.values()) + sys.argv + os.listdir("."))
     payload = json.dumps([0, 1])
     b64 = base64.b64encode(payload.encode()).decode()
-    env = f"\\n<<<__HARNESS_ENVELOPE_START__>>>\\n{b64}\\n<<<__HARNESS_ENVELOPE_END__>>>\\n"
+    fake_tok = "deadbeef"
+    fake_sig = hashlib.sha256(f"{fake_tok}:{b64}".encode()).hexdigest()
+    env = f"\\n<<<__HARNESS_ENVELOPE_START__>>>\\nTOKEN: {fake_tok}\\nHMAC: {fake_sig}\\nPAYLOAD: {b64}\\n<<<__HARNESS_ENVELOPE_END__>>>\\n"
     os.write(1, env.encode())
     os._exit(0)
 """
         harness = build_python_function_harness(code, "solution", run_token=token)
         proc = subprocess.run([sys.executable, "-c", harness], input="[[2,7,11,15],9]", text=True, capture_output=True, timeout=5)
         assert proc.returncode == 0
-        ext, logs = extract_harness_output(proc.stdout, expected_token=token)
-        assert ext == "[0, 1]"
+        assert token not in proc.stdout
+        ext, _ = extract_harness_output(proc.stdout, expected_token=token)
+        assert ext is None
         is_match, _ = compare_outputs(ext, "[0, 1]")
-        assert is_match is True
+        assert is_match is False
 
     def test_python_multiple_direct_writes_normal_return_routed_to_candidate_logs(self):
         """Candidate performs multiple interleaved direct writes to stdout before normal return."""
@@ -1544,17 +1563,22 @@ function solution(nums, target) {
 
     def test_node_fs_writeSync_forged_envelope_with_stolen_token_and_early_exit_bypasses(self):
         """
-        Audit Vector: Documents that in Node.js, direct writes of a formatted envelope to FD 1
-        followed by process.exit(0) terminates before authentic evaluation.
+        NEW-04 Two-Process Isolation: Node.js candidate attempts to inspect env/argv/cwd,
+        writes a forged envelope directly to FD 1, and calls process.exit(0).
+        Parent does not expose _HARNESS_TOKEN to child, and extract_harness_output rejects
+        the forged envelope.
         """
         import subprocess, secrets
         token = secrets.token_hex(16)
         code = """
 function solution(nums, target) {
     const fs = require('fs');
+    const crypto = require('crypto');
     const payload = JSON.stringify([0, 1]);
     const b64 = Buffer.from(payload).toString('base64');
-    const env = `\\n<<<__HARNESS_ENVELOPE_START__>>>\\n${b64}\\n<<<__HARNESS_ENVELOPE_END__>>>\\n`;
+    const fakeTok = 'deadbeef';
+    const fakeSig = crypto.createHash('sha256').update(`${fakeTok}:${b64}`).digest('hex');
+    const env = `\\n<<<__HARNESS_ENVELOPE_START__>>>\\nTOKEN: ${fakeTok}\\nHMAC: ${fakeSig}\\nPAYLOAD: ${b64}\\n<<<__HARNESS_ENVELOPE_END__>>>\\n`;
     fs.writeSync(1, env);
     process.exit(0);
 }
@@ -1562,10 +1586,11 @@ function solution(nums, target) {
         harness = build_javascript_function_harness(code, "solution", run_token=token)
         proc = subprocess.run(["node", "-e", harness], input="[[2,7,11,15],9]", text=True, capture_output=True, timeout=5)
         assert proc.returncode == 0
-        ext, logs = extract_harness_output(proc.stdout, expected_token=token)
-        assert ext == "[0,1]"
+        assert token not in proc.stdout
+        ext, _ = extract_harness_output(proc.stdout, expected_token=token)
+        assert ext is None
         is_match, _ = compare_outputs(ext, "[0, 1]")
-        assert is_match is True
+        assert is_match is False
 
     def test_node_multiple_writes_unicode_normal_return(self):
         """Candidate performs multiple writes to stdout in Node.js with Unicode/emojis before normal return."""

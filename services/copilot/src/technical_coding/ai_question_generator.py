@@ -5,6 +5,7 @@ from typing import List, Dict, Any, Optional
 from openai import AsyncOpenAI
 from loguru import logger
 
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import CopilotUsageService
 from services.copilot.src.technical_coding.constants import (
@@ -150,7 +151,7 @@ Do not include any prose, explanations, or markdown code blocks outside of the J
             )
 
         if job_description:
-            prompt_parts.append(f"\n--- Job Description Context ---\n{job_description[:1500]}")
+            prompt_parts.append(f"\n--- Job Description Context ---\n{wrap_untrusted_data('job_description', job_description[:1500])}")
 
         prompt_parts.append("\nReturn strictly valid JSON with the root key 'questions'. Each question must have ONLY 'title', 'description', 'input', and 'expected_output'.")
         return "\n".join(prompt_parts)
@@ -174,7 +175,7 @@ Do not include any prose, explanations, or markdown code blocks outside of the J
         Uses only JD-derived context (never candidate resume or custom instructions).
         Validates output with Pydantic and QuestionValidator.
         """
-        system_prompt = self._build_system_prompt()
+        system_prompt = harden_system_prompt(self._build_system_prompt())
         user_prompt = self._build_user_prompt(
             job_description=job_description,
             difficulty=difficulty,

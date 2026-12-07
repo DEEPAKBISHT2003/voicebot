@@ -7,6 +7,7 @@ from loguru import logger
 from typing import List, Dict, Any, Optional, Union
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 
 
 def clean_json_loads(text: str) -> dict:
@@ -61,17 +62,17 @@ class ConversationIntelligenceEngine:
             for msg in recent_transcript
         )
 
-        prompt = f"""
-You are an expert interview analyst. Analyze the following interview conversation in the context of the target job description and candidate resume.
+        system_prompt = harden_system_prompt(
+            "You are an expert interview analyst. Analyze the provided job description, "
+            "candidate resume, and interview transcript, and respond ONLY with valid JSON."
+        )
+        prompt = f"""Analyze the following interview conversation in the context of the target job description and candidate resume.
 
-Job Description:
-{jd}
+{wrap_untrusted_data("job_description", jd)}
 
-Candidate Resume:
-{resume}
+{wrap_untrusted_data("candidate_resume", resume)}
 
-Conversation So Far:
-{conversation_text}
+{wrap_untrusted_data("interview_transcript", conversation_text)}
 
 Analyze the conversation and output a structured JSON object with EXACTLY these fields:
 
@@ -83,13 +84,13 @@ Analyze the conversation and output a structured JSON object with EXACTLY these 
 6. "conversation_timeline": list of objects [{{"topic": str, "timestamp": str}}] tracking topic switches.
 7. "interview_progress": object {{"total_skills": int, "covered_count": int, "percentage": int}} overall evaluation progress.
 
-Respond ONLY with valid JSON.
-"""
+Respond ONLY with valid JSON."""
         try:
             req_time = datetime.now(timezone.utc)
             t0 = time.monotonic()
             chat_completion = await self.client.chat.completions.create(
                 messages=[
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt}
                 ],
                 model=self.model,

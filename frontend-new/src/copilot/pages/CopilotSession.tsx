@@ -28,7 +28,7 @@ import { InterviewReadinessPanel } from '../components/InterviewReadinessPanel';
 import { ParticipantsPanel } from '../components/ParticipantsPanel';
 import { TechnicalCodingInterviewerPanel } from '../components/TechnicalCodingInterviewerPanel';
 import { TechnicalCodingReportSection } from '../components/TechnicalCodingReportSection';
-import { serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf, getCandidateLinkStatus } from '../../api/copilot';
+import { serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf, getCandidateLinkStatus, getCopilotWebSocketTicket } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
 import { useAuth } from '../../context/AuthContext';
 
@@ -238,16 +238,13 @@ export const CopilotSession: React.FC = () => {
 
     console.log('[Simulation] Initiating background simulation trigger connection...');
 
-    // Use copilot service simulation WebSocket via Nginx proxy
-    const host = window.location.host;
-    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${wsProtocol}//${host}/api/ws/copilot/${id}/simulate`;
-
-    const ws = new WebSocket(wsUrl);
-    ws.binaryType = 'arraybuffer';
+    let cancelled = false;
+    let ws: WebSocket | null = null;
     let audioCtx: AudioContext | null = null;
     let gainNode: GainNode | null = null;
     let nextPlayTime = 0;
+
+    const attachHandlers = (ws: WebSocket) => {
 
     ws.onopen = () => {
       console.log('[SimulationWS] Simulation trigger WebSocket opened.');
@@ -314,8 +311,26 @@ export const CopilotSession: React.FC = () => {
         audioCtx.close().catch(() => { });
       }
     };
+    };
+
+    (async () => {
+      try {
+        const ticketRes = await getCopilotWebSocketTicket(id);
+        if (cancelled) return;
+        const host = window.location.host;
+        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${wsProtocol}//${host}/api/ws/copilot/${id}/simulate?ticket=${encodeURIComponent(ticketRes.ticket)}`;
+        ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
+        attachHandlers(ws);
+      } catch (err) {
+        console.error('[SimulationWS] Failed to obtain WS ticket:', err);
+      }
+    })();
+
     return () => {
-      ws.close();
+      cancelled = true;
+      if (ws) ws.close();
       if (audioCtx) {
         audioCtx.close().catch(() => { });
       }
