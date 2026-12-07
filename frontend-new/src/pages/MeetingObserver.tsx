@@ -410,7 +410,7 @@ export const MeetingObserver: React.FC = () => {
           </div>
 
           {/* Advanced Observer Directives Collapsible */}
-          <div className="border border-border-gray/60 rounded-lg p-4 bg-secondary/30">
+          {/* <div className="border border-border-gray/60 rounded-lg p-4 bg-secondary/30">
             <button
               type="button"
               onClick={() => setShowAdvancedPrompt((prev) => !prev)}
@@ -441,7 +441,7 @@ export const MeetingObserver: React.FC = () => {
                 </p>
               </div>
             )}
-          </div>
+          </div> */}
         </Card>
 
         {/* Action Buttons */}
