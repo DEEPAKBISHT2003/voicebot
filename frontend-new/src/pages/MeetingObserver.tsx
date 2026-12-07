@@ -6,9 +6,6 @@ import * as zod from 'zod';
 import {
   Video,
   AlertCircle,
-  Sparkles,
-  ChevronDown,
-  ChevronUp,
   ArrowRight,
   Code2,
 } from 'lucide-react';
@@ -74,7 +71,7 @@ export const MeetingObserver: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
-  const [showAdvancedPrompt, setShowAdvancedPrompt] = useState(false);
+  const [showAdvancedPrompt] = useState(false);
 
   // File upload state
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
@@ -410,8 +407,8 @@ export const MeetingObserver: React.FC = () => {
           </div>
 
           {/* Advanced Observer Directives Collapsible */}
-          {/* <div className="border border-border-gray/60 rounded-lg p-4 bg-secondary/30">
-            <button
+          <div className="border border-border-gray/60 rounded-lg p-4 bg-secondary/30">
+            {/* <button
               type="button"
               onClick={() => setShowAdvancedPrompt((prev) => !prev)}
               className="flex items-center justify-between w-full text-left font-semibold text-xs text-primary"
@@ -425,7 +422,7 @@ export const MeetingObserver: React.FC = () => {
               ) : (
                 <ChevronDown className="h-4 w-4 text-muted-gray" />
               )}
-            </button>
+            </button> */}
 
             {showAdvancedPrompt && (
               <div className="mt-3 space-y-2">
@@ -441,7 +438,7 @@ export const MeetingObserver: React.FC = () => {
                 </p>
               </div>
             )}
-          </div> */}
+          </div>
         </Card>
 
         {/* Action Buttons */}
