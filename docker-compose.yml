@@ -115,9 +115,9 @@ services:
       context: ./frontend-new
       dockerfile: Dockerfile
       args:
-        - VITE_API_URL=${VITE_API_URL:-}
-        - VITE_COPILOT_URL=${VITE_COPILOT_URL:-}
-        - VITE_BACKEND_URL=${VITE_BACKEND_URL:-}
+        - VITE_API_URL=/api
+        - VITE_COPILOT_URL=/api
+        - VITE_BACKEND_URL=/api
         - VITE_MICROSOFT_CLIENT_ID=${VITE_MICROSOFT_CLIENT_ID:-${MICROSOFT_CLIENT_ID:-}}
         - VITE_MICROSOFT_TENANT_ID=${VITE_MICROSOFT_TENANT_ID:-${MICROSOFT_TENANT_ID:-}}
         - VITE_MICROSOFT_REDIRECT_URL=${VITE_MICROSOFT_REDIRECT_URL:-}

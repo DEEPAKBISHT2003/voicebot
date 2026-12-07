@@ -2,7 +2,8 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
 
@@ -52,6 +53,13 @@ RUN playwright install chromium
 RUN mkdir -p /app/services && touch /app/services/__init__.py
 
 COPY . /app/services/browser
+
+RUN groupadd -g 10001 appuser \
+    && useradd -m -u 10001 -g 10001 appuser \
+    && mkdir -p /app/interviews /ms-playwright \
+    && chown -R appuser:appuser /app /ms-playwright
+
+USER appuser
 
 EXPOSE 8002
 
