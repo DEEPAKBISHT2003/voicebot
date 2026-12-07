@@ -3,6 +3,7 @@ import json
 import math
 import base64
 import hashlib
+import hmac
 from typing import Any, Optional, Tuple
 
 HARNESS_ENVELOPE_START = "<<<__HARNESS_ENVELOPE_START__>>>"
@@ -90,12 +91,12 @@ def extract_harness_output(
             b64_data = payload_match.group(1).strip()
 
             # Verify token match if expected_token was specified
-            if expected_token and tok != expected_token.strip():
+            if expected_token and not hmac.compare_digest(tok, expected_token.strip()):
                 continue
 
             # Verify SHA-256 HMAC integrity
             expected_hmac = compute_harness_hmac(tok, b64_data).lower()
-            if claimed_hmac == expected_hmac:
+            if hmac.compare_digest(claimed_hmac, expected_hmac):
                 try:
                     decoded = base64.b64decode(b64_data.encode("ascii")).decode("utf-8")
                     valid_payload = decoded
@@ -103,9 +104,8 @@ def extract_harness_output(
                     break
                 except Exception:
                     continue
-        else:
-            # Simplified I/O marshalling protocol: block is the Base64 payload directly
-            # (or contains PAYLOAD: <b64>)
+        elif not expected_token:
+            # Unauthenticated envelope only permitted when caller did not specify expected_token
             b64_data = payload_match.group(1).strip() if payload_match else block.strip()
             try:
                 decoded = base64.b64decode(b64_data.encode("ascii")).decode("utf-8")

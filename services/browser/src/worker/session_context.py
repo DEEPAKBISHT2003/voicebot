@@ -106,12 +106,13 @@ class SessionContext:
                     user_agent=self.user_agent,
                 )
 
-                # 2. Suppress msteams:// and intent:// modal prompts
+                # 2. Suppress msteams://, intent://, file://, private/metadata SSRF, and unapproved localhost routes
+                from services.browser.src.security import is_safe_navigation_request
                 await self.context.route(
                     "**/*",
-                    lambda route: route.abort()
-                    if route.request.url.startswith(("msteams:", "intent:"))
-                    else route.continue_(),
+                    lambda route: route.continue_()
+                    if is_safe_navigation_request(route.request)
+                    else route.abort(),
                 )
 
                 # 3. Override navigator.webdriver to undefined to prevent Teams bot detection

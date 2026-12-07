@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Mic, MicOff, AlertCircle, Square, ArrowLeft, Download, FileText } from 'lucide-react';
-import { getInterviewStatus, stopInterview, getRecordingUrl, getResumeUrl } from '../api/interview';
+import { getInterviewStatus, stopInterview, downloadAuthenticatedMedia } from '../api/interview';
 import { useInterviewAudio } from '../hooks/useInterviewAudio';
 import { Button } from '../components/Button';
 import { Card } from '../components/Card';
@@ -232,22 +232,22 @@ export const InterviewSession: React.FC = () => {
             <Card className="space-y-4">
               <h4 className="font-bold text-sm text-primary">Session Artifacts</h4>
               <div className="flex flex-col gap-2">
-                <a
-                  href={getRecordingUrl(id)}
-                  download
+                <button
+                  type="button"
+                  onClick={() => id && downloadAuthenticatedMedia(id, 'recording', 'recording.wav')}
                   className="w-full inline-flex items-center justify-center font-medium rounded-lg transition-colors border border-border-gray bg-white text-primary hover:bg-secondary px-4 py-2.5 text-sm"
                 >
                   <Download className="h-4 w-4 mr-2" />
                   Download WAV Audio
-                </a>
-                <a
-                  href={getResumeUrl(id)}
-                  download
+                </button>
+                <button
+                  type="button"
+                  onClick={() => id && downloadAuthenticatedMedia(id, 'resume', 'resume')}
                   className="w-full inline-flex items-center justify-center font-medium rounded-lg transition-colors border border-border-gray bg-white text-primary hover:bg-secondary px-4 py-2.5 text-sm"
                 >
                   <FileText className="h-4 w-4 mr-2" />
                   Download Resume File
-                </a>
+                </button>
               </div>
             </Card>
           )}

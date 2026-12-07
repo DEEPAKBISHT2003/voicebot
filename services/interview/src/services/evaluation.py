@@ -1,6 +1,7 @@
 import json
 from openai import AsyncOpenAI
 from loguru import logger
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.interview.src.core.config import Settings
 
 def clean_json_loads(text: str) -> dict:
@@ -44,12 +45,15 @@ class CandidateEvaluationService:
 You are an expert technical interviewer. Evaluate the candidate's last spoken response against the target job description, candidate resume, and the question asked (if available).
 
 Context:
-- Target Job Description: {jd}
-- Candidate Resume: {resume}
-- Question Asked: {question}
+- Target Job Description:
+{wrap_untrusted_data("job_description", jd)}
+- Candidate Resume:
+{wrap_untrusted_data("candidate_resume", resume)}
+- Question Asked:
+{wrap_untrusted_data("question_asked", question)}
 
 Candidate Response:
-"{candidate_response}"
+{wrap_untrusted_data("candidate_response", candidate_response)}
 
 Evaluate the candidate's response and output a structured JSON object with the following fields:
 1. "question_asker": "string (name of the role that asked the question, default is 'Interviewer')"
@@ -71,6 +75,7 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
         try:
             chat_completion = await self.client.chat.completions.create(
                 messages=[
+                    {"role": "system", "content": harden_system_prompt("You are an expert technical interviewer. Evaluate the candidate's spoken response objectively.")},
                     {"role": "user", "content": prompt}
                 ],
                 model=self.model,

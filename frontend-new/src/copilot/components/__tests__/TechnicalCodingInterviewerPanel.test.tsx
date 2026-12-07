@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { TechnicalCodingInterviewerPanel } from '../TechnicalCodingInterviewerPanel';
 import * as copilotApi from '../../../api/copilot';
 
@@ -19,6 +19,9 @@ vi.mock('../../../api/copilot', () => ({
   recommendNextTechnicalQuestion: vi.fn(),
   controlTechnicalCodingRound: vi.fn(),
   addTechnicalCodingTopic: vi.fn(),
+  getInterviewerTechnicalCodingWebSocketUrl: vi.fn(
+    (sid: string) => `ws://localhost:8000/api/copilot/${sid}/technical-coding/ws`
+  ),
 }));
 
 const mockQuestions: copilotApi.InterviewerQuestion[] = [
@@ -532,5 +535,292 @@ describe('TechnicalCodingInterviewerPanel Component', () => {
       expect(screen.getByTestId('interviewer-confirm-dialog-error')).toHaveTextContent('Delete failed');
     });
     expect(screen.getByTestId('interviewer-confirm-dialog')).toBeInTheDocument();
+  });
+
+  describe('Real-Time WebSocket & Submission Hydration', () => {
+    const originalWebSocket = globalThis.WebSocket;
+    let mockSockets: any[] = [];
+
+    class MockWebSocket {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      static CLOSING = 2;
+      static CLOSED = 3;
+
+      url: string;
+      readyState = MockWebSocket.CONNECTING;
+      sentMessages: string[] = [];
+      onopen: ((ev?: any) => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code?: number }) => void) | null = null;
+      onerror: ((ev?: any) => void) | null = null;
+
+      constructor(url: string) {
+        this.url = url;
+        mockSockets.push(this);
+      }
+
+      send(data: string) {
+        this.sentMessages.push(data);
+      }
+
+      close() {
+        this.readyState = MockWebSocket.CLOSED;
+      }
+
+      triggerOpen() {
+        this.readyState = MockWebSocket.OPEN;
+        this.onopen?.();
+      }
+
+      triggerMessage(payload: any) {
+        this.onmessage?.({ data: typeof payload === 'string' ? payload : JSON.stringify(payload) });
+      }
+
+      triggerClose(code = 1006) {
+        this.readyState = MockWebSocket.CLOSED;
+        this.onclose?.({ code });
+      }
+    }
+
+    beforeEach(() => {
+      mockSockets = [];
+      (globalThis as any).WebSocket = MockWebSocket;
+      localStorage.setItem('voicebot_token', 'jwt-test-token');
+    });
+
+    afterEach(() => {
+      (globalThis as any).WebSocket = originalWebSocket;
+      localStorage.removeItem('voicebot_token');
+    });
+
+    it('15. Authenticates WS, updates live submission & evaluation states, ignores stale events, and hydrates on reconnect', async () => {
+      const { unmount } = render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('question-submission-status-q-1')).toHaveTextContent('Not submitted');
+        expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Not submitted');
+      });
+
+      expect(mockSockets.length).toBe(1);
+      const ws1 = mockSockets[0];
+      expect(ws1.url).toBe('ws://localhost:8000/api/copilot/sess-123/technical-coding/ws');
+
+      act(() => {
+        ws1.triggerOpen();
+      });
+      expect(JSON.parse(ws1.sentMessages[0])).toEqual({
+        type: 'authenticate',
+        token: 'jwt-test-token',
+      });
+
+      // Initial connection_established does not trigger extra fetch
+      act(() => {
+        ws1.triggerMessage({ type: 'technical_coding.connection_established', session_id: 'sess-123' });
+      });
+
+      // Malformed/unknown events are ignored safely
+      act(() => {
+        ws1.triggerMessage('not-json{{{');
+        ws1.triggerMessage({ type: 'unknown_event', data: {} });
+      });
+
+      // Submission accepted updates q-2 only, leaving q-1 Not submitted
+      act(() => {
+        ws1.triggerMessage({
+          type: 'candidate_submission',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-1',
+            status: 'SUBMITTED',
+            programming_language: 'python',
+            submitted_at: '2026-12-02T10:00:10.000Z',
+          },
+        });
+      });
+
+      expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Submitted by candidate');
+      expect(screen.getByTestId('question-submission-status-q-1')).toHaveTextContent('Not submitted');
+
+      // Duplicate submission event is harmless
+      act(() => {
+        ws1.triggerMessage({
+          type: 'candidate_submission',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-1',
+            status: 'SUBMITTED',
+            programming_language: 'python',
+            submitted_at: '2026-12-02T10:00:10.000Z',
+          },
+        });
+      });
+      expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Submitted by candidate');
+
+      // Evaluation running -> completed (stays "Submitted by candidate" without exposing score)
+      act(() => {
+        ws1.triggerMessage({
+          type: 'technical_evaluation.running',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-1',
+            generation_token: 'gen-1',
+            status: 'RUNNING',
+          },
+        });
+      });
+      expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Submitted by candidate');
+
+      act(() => {
+        ws1.triggerMessage({
+          type: 'technical_evaluation.completed',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-1',
+            generation_token: 'gen-1',
+            status: 'COMPLETED',
+            overall_qualitative_score: 9,
+          },
+        });
+      });
+      expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Submitted by candidate');
+
+      // Resubmission replaces state with Submitted by candidate
+      act(() => {
+        ws1.triggerMessage({
+          type: 'candidate_submission',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-1',
+            status: 'SUBMITTED',
+            programming_language: 'javascript',
+            submitted_at: '2026-12-02T10:05:00.000Z',
+            is_overwrite: true,
+          },
+        });
+      });
+      expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Submitted by candidate');
+
+      // Older submission event is rejected
+      act(() => {
+        ws1.triggerMessage({
+          type: 'candidate_submission',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-old',
+            status: 'ERROR',
+            submitted_at: '2026-12-02T09:59:00.000Z',
+          },
+        });
+      });
+      expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Submitted by candidate');
+
+      // New evaluation pending (gen-2), then stale gen-1 completed is ignored, then gen-2 failed still shows Submitted by candidate
+      act(() => {
+        ws1.triggerMessage({
+          type: 'technical_evaluation.pending',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-1',
+            generation_token: 'gen-2',
+            status: 'PENDING',
+          },
+        });
+        ws1.triggerMessage({
+          type: 'technical_evaluation.completed',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-1',
+            generation_token: 'gen-1',
+            status: 'COMPLETED',
+            overall_qualitative_score: 3,
+          },
+        });
+      });
+      expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Submitted by candidate');
+
+      act(() => {
+        ws1.triggerMessage({
+          type: 'technical_evaluation.failed',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-1',
+            generation_token: 'gen-2',
+            status: 'FAILED',
+            error_message: 'Timeout',
+          },
+        });
+      });
+      expect(screen.getByTestId('question-submission-status-q-2')).toHaveTextContent('Submitted by candidate');
+
+      // Reconnect triggers getTechnicalQuestions hydration
+      const callsBeforeReconnect = vi.mocked(copilotApi.getTechnicalQuestions).mock.calls.length;
+      vi.useFakeTimers();
+      act(() => {
+        ws1.triggerClose(1006);
+        vi.advanceTimersByTime(1100);
+      });
+      vi.useRealTimers();
+
+      expect(mockSockets.length).toBe(2);
+      act(() => {
+        mockSockets[1].triggerOpen();
+        mockSockets[1].triggerMessage({ type: 'technical_coding.connection_established', session_id: 'sess-123' });
+      });
+
+      await waitFor(() => {
+        expect(vi.mocked(copilotApi.getTechnicalQuestions).mock.calls.length).toBeGreaterThan(
+          callsBeforeReconnect
+        );
+      });
+
+      unmount();
+      expect(mockSockets[1].readyState).toBe(MockWebSocket.CLOSED);
+    });
+
+    it('16. Shows Republish button for a question after candidate submits an answer and republishes via ConfirmDialog', async () => {
+      vi.mocked(copilotApi.getTechnicalQuestions).mockResolvedValueOnce([
+        mockQuestions[0],
+        { ...mockQuestions[1], status: 'PUBLISHED', published_at: '2026-12-02T10:00:00.000Z' },
+      ]);
+      render(<TechnicalCodingInterviewerPanel sessionId="sess-123" />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Valid Palindrome')).toBeInTheDocument();
+      });
+
+      expect(screen.queryByRole('button', { name: /Republish/i })).not.toBeInTheDocument();
+
+      const ws = mockSockets[0];
+      act(() => {
+        ws.triggerOpen();
+        ws.triggerMessage({ type: 'technical_coding.connection_established', session_id: 'sess-123' });
+        ws.triggerMessage({
+          type: 'candidate_submission',
+          data: {
+            question_id: 'q-2',
+            submission_id: 'sub-repub-1',
+            status: 'ACCEPTED',
+            submitted_at: '2026-12-02T10:05:00.000Z',
+            language: 'python',
+          },
+        });
+      });
+
+      const republishBtn = await screen.findByRole('button', { name: /Republish/i });
+      expect(republishBtn).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Unpublish/i })).toBeInTheDocument();
+
+      fireEvent.click(republishBtn);
+
+      const dialog = screen.getByTestId('interviewer-confirm-dialog');
+      expect(dialog).toHaveTextContent('Publish Question?');
+
+      fireEvent.click(screen.getByTestId('interviewer-confirm-dialog-confirm-btn'));
+
+      await waitFor(() => {
+        expect(copilotApi.publishTechnicalQuestion).toHaveBeenCalledWith('sess-123', 'q-2');
+      });
+    });
   });
 });

@@ -7,6 +7,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.technical_coding.constants import (
     CodingDifficulty,
@@ -700,8 +701,8 @@ class JDTechnologyExtractor:
             resp = await client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": self._build_system_prompt()},
-                    {"role": "user", "content": f"<job_description>\n{jd_text}\n</job_description>"},
+                    {"role": "system", "content": harden_system_prompt(self._build_system_prompt())},
+                    {"role": "user", "content": wrap_untrusted_data("job_description", jd_text)},
                 ],
                 temperature=0.0,
                 response_format={"type": "json_object"},

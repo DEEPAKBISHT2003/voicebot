@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional, Set, Union
 import uuid
 from openai import AsyncOpenAI
 from loguru import logger
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.precompiler import CompactProfile
 from services.copilot.src.services.usage_service import usage_service
@@ -351,8 +352,9 @@ class FinalEvaluationComparator:
             "- PRESERVE RIGOR: Continue strictly penalizing materially incorrect technical claims, flawed reasoning, and unsafe practices (0-40). Do not inflate scores or reward plausible-sounding errors."
         )
 
+        system_prompt = harden_system_prompt(system_prompt)
         user_prompt = f"""Structured Interview Evidence Dossier:
-{dossier_text}
+{wrap_untrusted_data("structured_evidence_dossier", dossier_text)}
 
 Output a single JSON object with EXACTLY this top-level schema:
 {{

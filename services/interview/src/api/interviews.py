@@ -26,11 +26,19 @@ from services.interview.src.api.deps import (
     get_active_sessions_ws
 )
 from services.auth.src.deps import get_current_user
+from services.auth.src.internal_auth import (
+    get_internal_service_headers,
+    validate_meeting_url,
+    validate_strict_uuid,
+    verify_internal_ws_token,
+)
 from services.auth.src.models.user import UserModel
 from services.copilot.src.auth import (
     SessionPermission,
+    WebSocketTicketError,
     authorize_session_access,
     resolve_session_record,
+    ws_ticket_manager,
 )
 from services.interview.src.api.analytics import parse_analytics_date_boundaries
 
@@ -122,6 +130,10 @@ async def start_interview(
     active_sessions=Depends(get_active_sessions),
     current_user=Depends(get_current_user),
 ):
+    validated_meeting_url = ""
+    if req.meeting_url and req.meeting_url.strip():
+        validated_meeting_url = validate_meeting_url(req.meeting_url)
+
     try:
         session_id = await repo.create_session(
             jd=req.jd,
@@ -156,7 +168,7 @@ async def start_interview(
     }
 
     # If meeting URL is provided, launch observer bot directly via Browser Service
-    if req.meeting_url and req.meeting_url.strip():
+    if validated_meeting_url:
         async def _spawn_interview_browser_bot():
             try:
                 import httpx
@@ -166,10 +178,11 @@ async def start_interview(
                         f"{browser_url}/join-meeting",
                         json={
                             "session_id": session_id,
-                            "meeting_url": req.meeting_url,
+                            "meeting_url": validated_meeting_url,
                             "bot_role": "observer",
                             "bot_name": "Appz Meeting Observer"
-                        }
+                        },
+                        headers=get_internal_service_headers(),
                     )
                     resp.raise_for_status()
                     data = resp.json()
@@ -182,6 +195,29 @@ async def start_interview(
 
     return {"session_id": session_id, "status": active_sessions[session_id]["status"]}
 
+@router.post("/interviews/{session_id}/ws-ticket")
+async def issue_interview_ws_ticket(
+    session_id: str,
+    repo=Depends(get_repo),
+    active_sessions=Depends(get_active_sessions),
+    current_user=Depends(get_current_user),
+):
+    safe_sid = validate_strict_uuid(session_id)
+    sess_rec = await resolve_session_record(safe_sid, active_sessions=active_sessions, repo=repo)
+    access = await authorize_session_access(
+        current_user,
+        sess_rec,
+        SessionPermission.VIEW_INTERVIEW,
+        session_id=safe_sid,
+    )
+    ticket, ttl = ws_ticket_manager.issue_ticket(
+        user_id=str(current_user.id),
+        session_id=safe_sid,
+        effective_role=access.effective_role,
+    )
+    return {"ticket": ticket, "expires_in": ttl, "session_id": safe_sid, "role": access.effective_role}
+
+
 @router.websocket("/ws/interview/{session_id}")
 async def websocket_endpoint(
     websocket: WebSocket,
@@ -189,6 +225,26 @@ async def websocket_endpoint(
     repo=Depends(get_repo_ws),
     active_sessions=Depends(get_active_sessions_ws)
 ):
+    mode = websocket.query_params.get("mode", "")
+    raw_ticket = websocket.query_params.get("ticket")
+    raw_internal = websocket.query_params.get("internal_token")
+
+    if mode == "observer":
+        if not verify_internal_ws_token(raw_internal, session_id=session_id, mode="observer"):
+            try:
+                ws_ticket_manager.consume_ticket(raw_ticket, session_id=session_id)
+            except WebSocketTicketError:
+                logger.warning(f"[Mia][{session_id}] Rejected unauthenticated observer WebSocket")
+                await websocket.close(code=1008, reason="Unauthorized")
+                return
+    else:
+        try:
+            ws_ticket_manager.consume_ticket(raw_ticket, session_id=session_id)
+        except WebSocketTicketError as te:
+            logger.warning(f"[Mia][{session_id}] Rejected unauthenticated interview WebSocket: {te}")
+            await websocket.close(code=1008, reason="Unauthorized")
+            return
+
     try:
         await websocket.accept()
         logger.info(f"[Mia][{session_id}] WebSocket connected.")
@@ -1229,22 +1285,40 @@ async def get_interview(
     return session_data
 
 @router.get("/interviews/{session_id}/recording")
-def get_recording(session_id: str):
-    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, session_id)
+async def get_recording(
+    session_id: str,
+    repo=Depends(get_repo),
+    active_sessions=Depends(get_active_sessions),
+    current_user=Depends(get_current_user),
+):
+    safe_sid = validate_strict_uuid(session_id)
+    sess_rec = await resolve_session_record(safe_sid, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.VIEW_INTERVIEW, session_id=safe_sid)
+
+    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, safe_sid)
     recording_path = os.path.join(directory, "recording.wav")
     if os.path.exists(recording_path):
         return FileResponse(recording_path, media_type="audio/wav", filename="recording.wav")
 
     # Fallback to Copilot directory if recording exists under copilots/
-    copilot_recording = os.path.join(Settings.DEFAULT_STORAGE_DIR, "copilots", session_id, "recording.wav")
+    copilot_recording = os.path.join(Settings.DEFAULT_STORAGE_DIR, "copilots", safe_sid, "recording.wav")
     if os.path.exists(copilot_recording):
         return FileResponse(copilot_recording, media_type="audio/wav", filename="recording.wav")
 
     raise HTTPException(status_code=404, detail="Recording audio not found.")
 
 @router.get("/interviews/{session_id}/resume")
-def get_resume(session_id: str):
-    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, session_id)
+async def get_resume(
+    session_id: str,
+    repo=Depends(get_repo),
+    active_sessions=Depends(get_active_sessions),
+    current_user=Depends(get_current_user),
+):
+    safe_sid = validate_strict_uuid(session_id)
+    sess_rec = await resolve_session_record(safe_sid, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.VIEW_INTERVIEW, session_id=safe_sid)
+
+    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, safe_sid)
     docx_path = os.path.join(directory, "resume.docx")
     pdf_path = os.path.join(directory, "resume.pdf")
     txt_path = os.path.join(directory, "resume.txt")
@@ -1257,7 +1331,7 @@ def get_resume(session_id: str):
         return FileResponse(txt_path, media_type="text/plain", filename="resume.txt")
 
     # Fallback to Copilot resume storage: interviews/copilots/{session_id}/...
-    copilot_directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, "copilots", session_id)
+    copilot_directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, "copilots", safe_sid)
     copilot_docx = os.path.join(copilot_directory, "resume.docx")
     copilot_pdf = os.path.join(copilot_directory, "resume.pdf")
     copilot_txt = os.path.join(copilot_directory, "resume.txt")
@@ -1461,9 +1535,15 @@ def normalize_wav_to_16k_mono(file_bytes: bytes) -> bytes:
 async def upload_audio_file(
     session_id: str,
     file: UploadFile = File(...),
+    repo=Depends(get_repo),
+    active_sessions=Depends(get_active_sessions),
     current_user=Depends(get_current_user),
 ):
-    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, session_id)
+    safe_sid = validate_strict_uuid(session_id)
+    sess_rec = await resolve_session_record(safe_sid, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.EDIT_PROMPT, session_id=safe_sid)
+
+    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, safe_sid)
     os.makedirs(directory, exist_ok=True)
     
     # Save the file as uploaded_audio.wav after normalizing to 16kHz Mono PCM

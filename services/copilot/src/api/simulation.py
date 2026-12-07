@@ -10,14 +10,22 @@ import io
 import struct
 from typing import Dict, Any
 
-from fastapi import APIRouter, UploadFile, File, WebSocket, WebSocketDisconnect, HTTPException, Depends
+from fastapi import APIRouter, UploadFile, File, WebSocket, WebSocketDisconnect, HTTPException, Depends, Request
 from loguru import logger
 
 from services.copilot.src.core.config import Settings
-from services.copilot.src.api.deps import get_copilot_sessions_ws, get_copilot_repo_ws
+from services.copilot.src.api.deps import get_copilot_sessions_ws, get_copilot_repo_ws, get_copilot_sessions, get_copilot_repo
 from services.copilot.src.services.repository import CopilotRepository
 from services.copilot.src.engine.session import CopilotSessionEngine
 from services.auth.src.deps import get_current_user
+from services.auth.src.internal_auth import validate_strict_uuid
+from services.copilot.src.auth import (
+    SessionPermission,
+    WebSocketTicketError,
+    authorize_session_access,
+    resolve_session_record,
+    ws_ticket_manager,
+)
 
 router = APIRouter()
 
@@ -99,10 +107,16 @@ def normalize_wav_to_16k_mono(file_bytes: bytes) -> bytes:
 async def upload_simulation_audio(
     session_id: str,
     file: UploadFile = File(...),
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
     current_user=Depends(get_current_user),
 ):
     """Upload a WAV file for copilot simulation testing."""
-    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, session_id)
+    safe_sid = validate_strict_uuid(session_id)
+    sess_rec = await resolve_session_record(safe_sid, active_sessions=active_sessions, repo=repo)
+    await authorize_session_access(current_user, sess_rec, SessionPermission.EDIT_PROMPT, session_id=safe_sid)
+
+    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, safe_sid)
     os.makedirs(directory, exist_ok=True)
 
     file_path = os.path.join(directory, "uploaded_audio.wav")
@@ -133,10 +147,19 @@ async def simulation_websocket(
     3. Feeds transcript segments to CopilotSessionEngine
     4. Pushes copilot_update events back to the copilot WebSocket client
     """
-    await websocket.accept()
-    logger.info(f"Simulation WebSocket connected: {session_id}")
+    raw_ticket = websocket.query_params.get("ticket")
+    try:
+        ws_ticket_manager.consume_ticket(raw_ticket, session_id=session_id)
+    except WebSocketTicketError as te:
+        logger.warning(f"[SimulationWS] Rejected unauthenticated WebSocket for session={session_id}: {te}")
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
 
-    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, session_id)
+    safe_sid = validate_strict_uuid(session_id)
+    await websocket.accept()
+    logger.info(f"Simulation WebSocket connected: {safe_sid}")
+
+    directory = os.path.join(Settings.DEFAULT_STORAGE_DIR, safe_sid)
     file_path = os.path.join(directory, "uploaded_audio.wav")
 
     if not os.path.exists(file_path):

@@ -216,6 +216,86 @@ class TechnicalSubmissionService:
             return (latest.submission_number + 1) if latest else 1
 
     @classmethod
+    async def _find_existing_submission_for_question(
+        cls,
+        technical_session_id: uuid.UUID,
+        question_id: uuid.UUID,
+        conn: Optional[Any] = None,
+    ) -> Optional[TechnicalCodingSubmissionModel]:
+        """Returns the existing submission record for (technical_session_id, question_id), if any."""
+        try:
+            qs = TechnicalCodingSubmissionModel.filter(
+                technical_session_id=technical_session_id,
+                question_id=question_id,
+            ).order_by("-submission_number")
+            if conn is not None:
+                qs = qs.using_db(conn)
+            return await qs.first()
+        except (ConfigurationError, RuntimeError):
+            return None
+
+    @classmethod
+    async def _overwrite_existing_submission(
+        cls,
+        existing: TechnicalCodingSubmissionModel,
+        clean_lang: str,
+        candidate_code: str,
+        clean_key: Optional[str],
+        payload_hash: str,
+        question_snapshot: Dict[str, Any],
+        execution_contract: str,
+        test_cases_snapshot: List[Dict[str, Any]],
+        conn: Optional[Any] = None,
+    ) -> TechnicalCodingSubmissionModel:
+        """
+        Overwrites an existing submission record in place, resetting execution/grading
+        fields while preserving its primary key, relationships, and submission_number.
+        """
+        now_utc = datetime.now(timezone.utc)
+        update_fields: Dict[str, Any] = {
+            "idempotency_key": clean_key,
+            "payload_hash": payload_hash,
+            "candidate_code": candidate_code,
+            "programming_language": clean_lang,
+            "question_snapshot": question_snapshot,
+            "execution_contract": execution_contract,
+            "test_cases_snapshot": test_cases_snapshot,
+            "status": SubmissionStatus.SUBMITTED.value,
+            "execution_status": ExecutionStatus.PENDING.value,
+            "grading_status": GradingStatus.PENDING.value,
+            "deterministic_score": None,
+            "tests_total": 0,
+            "tests_passed": 0,
+            "visible_tests_passed": 0,
+            "visible_tests_total": 0,
+            "hidden_tests_passed": 0,
+            "hidden_tests_total": 0,
+            "candidate_test_results": [],
+            "full_test_results": [],
+            "total_execution_time_ms": None,
+            "peak_memory_used_kb": None,
+            "error_details": None,
+            "submitted_at": now_utc,
+            "graded_at": None,
+        }
+
+        qs = TechnicalCodingSubmissionModel.filter(id=existing.id)
+        if conn is not None:
+            qs = qs.using_db(conn)
+        await qs.update(**update_fields)
+
+        refetch_qs = TechnicalCodingSubmissionModel.filter(id=existing.id)
+        if conn is not None:
+            refetch_qs = refetch_qs.using_db(conn)
+        refetched = await refetch_qs.first()
+        if refetched is not None and getattr(refetched, "id", None) is not None:
+            return refetched
+
+        for field_name, field_val in update_fields.items():
+            setattr(existing, field_name, field_val)
+        return existing
+
+    @classmethod
     async def create_submission_snapshot(
         cls,
         technical_session_id: uuid.UUID,
@@ -226,14 +306,14 @@ class TechnicalSubmissionService:
         execution_contract: str = ExecutionContract.FUNCTION.value,
     ) -> Tuple[TechnicalCodingSubmissionModel, bool]:
         """
-        Creates an immutable submission snapshot with full verification:
+        Creates or overwrites the current submission snapshot for (technical_session_id, question_id):
         1. Validates question/session relationship and PUBLISHED lifecycle.
         2. Computes payload hash and handles idempotent replay.
-        3. Transactionally allocates sequential submission_number under row-lock.
-        4. Freezes deep copy of question title, description, constraints, and test cases.
-        5. Persists TechnicalCodingSubmissionModel with SUBMITTED status atomically.
-        6. Safely recovers from concurrent multi-worker idempotency races via IntegrityError handling.
-        
+        3. Transactionally locks the parent question row (select_for_update) to serialize concurrent requests.
+        4. If a submission already exists for (session, question), updates it in place without incrementing
+           submission_number and resets stale grading fields. Otherwise creates submission #1.
+        5. Safely recovers from concurrent multi-worker idempotency races via IntegrityError handling.
+
         Returns: (submission_model, is_replay)
         """
         # 1. Enforce session ownership & lifecycle
@@ -264,7 +344,7 @@ class TechnicalSubmissionService:
         from services.copilot.src.technical_coding.question_service import TechnicalQuestionService
         try:
             tech_sess_obj = await TechnicalCodingSessionModel.get_or_none(id=technical_session_id)
-        except ConfigurationError:
+        except (ConfigurationError, RuntimeError):
             tech_sess_obj = None
         sess_cfg = tech_sess_obj.configuration if tech_sess_obj else None
         allowed_langs = TechnicalQuestionService.resolve_allowed_languages_for_question(question, sess_cfg)
@@ -297,30 +377,82 @@ class TechnicalSubmissionService:
             *(q_data.get("hidden_test_cases") or []),
         ]
 
-        # 4. Allocate sequence number and persist in transaction atomically
+        # 4. Lock parent question row and create or overwrite submission atomically
+        overwritten = False
         try:
             try:
                 async with in_transaction() as conn:
-                    next_seq = await cls.allocate_next_submission_number(question_id, conn=conn)
-                    accepted = await cls.get_accepted_submission_for_question(
+                    locked_question = await TechnicalCodingQuestionModel.filter(
+                        id=question_id
+                    ).select_for_update().using_db(conn).first()
+                    if not locked_question:
+                        raise ValueError(f"Question {question_id} not found during submission lock.")
+
+                    existing_for_question = await cls._find_existing_submission_for_question(
                         technical_session_id=technical_session_id,
                         question_id=question_id,
                         conn=conn,
                     )
-                    if accepted:
-                        raise ValueError(
-                            "This question has already been submitted and is locked until the next question is published."
+                    if existing_for_question:
+                        submission = await cls._overwrite_existing_submission(
+                            existing=existing_for_question,
+                            clean_lang=clean_sub_lang,
+                            candidate_code=candidate_code,
+                            clean_key=clean_key,
+                            payload_hash=payload_hash,
+                            question_snapshot=question_snapshot,
+                            execution_contract=execution_contract,
+                            test_cases_snapshot=test_cases_snapshot,
+                            conn=conn,
                         )
-
+                        overwritten = True
+                    else:
+                        submission = await TechnicalCodingSubmissionModel.create(
+                            id=uuid.uuid4(),
+                            technical_session_id=technical_session_id,
+                            question_id=question_id,
+                            submission_number=1,
+                            idempotency_key=clean_key,
+                            payload_hash=payload_hash,
+                            candidate_code=candidate_code,
+                            programming_language=clean_sub_lang,
+                            question_snapshot=question_snapshot,
+                            execution_contract=execution_contract,
+                            test_cases_snapshot=test_cases_snapshot,
+                            status=SubmissionStatus.SUBMITTED.value,
+                            execution_status=ExecutionStatus.PENDING.value,
+                            grading_status=GradingStatus.PENDING.value,
+                            submitted_at=datetime.now(timezone.utc),
+                            using_db=conn,
+                        )
+            except (ConfigurationError, RuntimeError, AttributeError):
+                # Fallback for uninitialized mock unit test harnesses where in_transaction is not wired to a DB
+                existing_for_question = await cls._find_existing_submission_for_question(
+                    technical_session_id=technical_session_id,
+                    question_id=question_id,
+                )
+                if existing_for_question:
+                    submission = await cls._overwrite_existing_submission(
+                        existing=existing_for_question,
+                        clean_lang=clean_sub_lang,
+                        candidate_code=candidate_code,
+                        clean_key=clean_key,
+                        payload_hash=payload_hash,
+                        question_snapshot=question_snapshot,
+                        execution_contract=execution_contract,
+                        test_cases_snapshot=test_cases_snapshot,
+                    )
+                    overwritten = True
+                else:
                     submission = await TechnicalCodingSubmissionModel.create(
                         id=uuid.uuid4(),
                         technical_session_id=technical_session_id,
                         question_id=question_id,
-                        submission_number=next_seq,
+                        submission_number=1,
                         idempotency_key=clean_key,
                         payload_hash=payload_hash,
                         candidate_code=candidate_code,
-                        programming_language=programming_language.strip().lower(),
+                        programming_language=clean_sub_lang,
                         question_snapshot=question_snapshot,
                         execution_contract=execution_contract,
                         test_cases_snapshot=test_cases_snapshot,
@@ -328,36 +460,7 @@ class TechnicalSubmissionService:
                         execution_status=ExecutionStatus.PENDING.value,
                         grading_status=GradingStatus.PENDING.value,
                         submitted_at=datetime.now(timezone.utc),
-                        using_db=conn,
                     )
-            except (ConfigurationError, RuntimeError, AttributeError):
-                # Fallback for uninitialized mock unit test harnesses where in_transaction is not wired to a DB
-                next_seq = await cls.allocate_next_submission_number(question_id)
-                accepted = await cls.get_accepted_submission_for_question(
-                    technical_session_id=technical_session_id,
-                    question_id=question_id,
-                )
-                if accepted:
-                    raise ValueError(
-                        "This question has already been submitted and is locked until the next question is published."
-                    )
-                submission = await TechnicalCodingSubmissionModel.create(
-                    id=uuid.uuid4(),
-                    technical_session_id=technical_session_id,
-                    question_id=question_id,
-                    submission_number=next_seq,
-                    idempotency_key=clean_key,
-                    payload_hash=payload_hash,
-                    candidate_code=candidate_code,
-                    programming_language=programming_language.strip().lower(),
-                    question_snapshot=question_snapshot,
-                    execution_contract=execution_contract,
-                    test_cases_snapshot=test_cases_snapshot,
-                    status=SubmissionStatus.SUBMITTED.value,
-                    execution_status=ExecutionStatus.PENDING.value,
-                    grading_status=GradingStatus.PENDING.value,
-                    submitted_at=datetime.now(timezone.utc),
-                )
         except IntegrityError as ie:
             # Handle cross-worker race condition where a concurrent worker inserted the same idempotency key
             if clean_key:
@@ -373,8 +476,10 @@ class TechnicalSubmissionService:
                     return existing, True
             raise ie
 
+        action_verb = "Overwrote" if overwritten else "Created"
         logger.info(
-            f"[SubmissionService] Created submission snapshot {submission.id} (seq=#{next_seq}) for question {question_id}"
+            f"[SubmissionService] {action_verb} submission snapshot {submission.id} "
+            f"(seq=#{getattr(submission, 'submission_number', 1)}) for question {question_id}"
         )
         return submission, False
 
@@ -596,10 +701,15 @@ class TechnicalSubmissionService:
                 q_uuid = pub_q.id
 
         # 5. Check idempotency BEFORE acquiring slot
+        # Derive execution_contract authoritatively from server-side question record
+        from services.copilot.src.technical_coding.models import TechnicalCodingQuestionModel
+        q_record = await TechnicalCodingQuestionModel.get_or_none(id=q_uuid)
+        server_contract = getattr(q_record, "execution_contract", None) if q_record else None
+        contract = (server_contract or ExecutionContract.FUNCTION.value).strip().lower()
+
         submission = None
         is_replay = False
         clean_key = idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None
-        contract = (execution_contract or ExecutionContract.FUNCTION.value).strip().lower()
         clean_lang = runtime_registry.normalize_language_id(language)
         if not clean_lang or runtime_registry.is_disallowed_submission_identifier(language):
             raise HTTPException(
@@ -672,9 +782,16 @@ class TechnicalSubmissionService:
             )
 
         try:
-            # 7. Create immutable submission snapshot (persisted BEFORE grading)
+            # 7. Create or overwrite submission snapshot (persisted BEFORE grading)
             # If recovering a stale submission, skip creation and reuse existing snapshot directly
+            had_existing_sub = False
             if not submission:
+                had_existing_sub = (
+                    await cls._find_existing_submission_for_question(
+                        technical_session_id=tech_session_uuid,
+                        question_id=q_uuid,
+                    )
+                ) is not None
                 try:
                     submission, is_replay = await cls.create_submission_snapshot(
                         technical_session_id=tech_session_uuid,
@@ -695,6 +812,35 @@ class TechnicalSubmissionService:
 
             if is_replay and submission.status == SubmissionStatus.GRADED.value:
                 return cls.serialize_candidate_response(submission)
+
+            # 7b. Broadcast immediate submission acceptance BEFORE grading/evaluation begins
+            if not is_replay and copilot_sid:
+                try:
+                    submitted_iso = submission.submitted_at.isoformat() if getattr(submission, "submitted_at", None) else datetime.now(timezone.utc).isoformat()
+                    await technical_ws_manager.broadcast_event(
+                        session_id=str(copilot_sid),
+                        event_type="candidate_submission",
+                        interviewer_payload={
+                            "submission_id": str(submission.id),
+                            "submission_number": getattr(submission, "submission_number", 1),
+                            "question_id": str(q_uuid),
+                            "status": SubmissionStatus.SUBMITTED.value,
+                            "execution_status": ExecutionStatus.PENDING.value,
+                            "grading_status": GradingStatus.PENDING.value,
+                            "programming_language": clean_lang,
+                            "submitted_at": submitted_iso,
+                            "is_overwrite": had_existing_sub,
+                        },
+                        candidate_payload={
+                            "submission_id": str(submission.id),
+                            "submission_number": getattr(submission, "submission_number", 1),
+                            "status": SubmissionStatus.SUBMITTED.value,
+                            "execution_status": ExecutionStatus.PENDING.value,
+                            "grading_status": GradingStatus.PENDING.value,
+                        },
+                    )
+                except Exception as ws_accept_err:
+                    logger.warning(f"[SubmissionService] Immediate submission WS broadcast warning: {ws_accept_err}")
 
             # 8. Execute deterministic grading ONLY for languages with an integrated runtime.
             # Submit-only programming languages (e.g. C++, Go, Rust, Scala) and query languages
@@ -757,7 +903,10 @@ class TechnicalSubmissionService:
             if updated_sub.status == SubmissionStatus.GRADED.value:
                 try:
                     from services.copilot.src.technical_coding.evaluation_service import TechnicalEvaluationService
-                    await TechnicalEvaluationService.dispatch_evaluation(updated_sub)
+                    if had_existing_sub:
+                        await TechnicalEvaluationService.dispatch_evaluation(updated_sub, reset_existing=True)
+                    else:
+                        await TechnicalEvaluationService.dispatch_evaluation(updated_sub)
                 except Exception as eval_dispatch_err:
                     logger.error(
                         f"[SubmissionService] Failed to dispatch qualitative evaluation for submission {updated_sub.id}: {eval_dispatch_err}"
@@ -776,6 +925,9 @@ class TechnicalSubmissionService:
                         "status": updated_sub.status,
                         "execution_status": updated_sub.execution_status,
                         "grading_status": updated_sub.grading_status,
+                        "programming_language": updated_sub.programming_language,
+                        "submitted_at": updated_sub.submitted_at.isoformat() if getattr(updated_sub, "submitted_at", None) else None,
+                        "graded_at": updated_sub.graded_at.isoformat() if getattr(updated_sub, "graded_at", None) else None,
                         "deterministic_score": updated_sub.deterministic_score,
                         "tests_passed": updated_sub.tests_passed,
                         "tests_total": updated_sub.tests_total,

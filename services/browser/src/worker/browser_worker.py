@@ -127,7 +127,7 @@ class BrowserWorker:
         await self.close()
 
     def get_launch_args(self) -> List[str]:
-        """Construct Chromium launch arguments including WebRTC bypass and origin safety flags."""
+        """Construct Chromium launch arguments with Private Network Access and TLS protections preserved."""
         return [
             "--use-fake-ui-for-media-stream",
             "--use-fake-device-for-media-stream",
@@ -137,13 +137,9 @@ class BrowserWorker:
             "--autoplay-policy=no-user-gesture-required",
             "--disable-popup-blocking",
             "--disable-external-intent-requests",
-            "--allow-insecure-localhost",
-            "--disable-web-security",
-            "--allow-running-insecure-content",
-            "--ignore-certificate-errors",
             f"--unsafely-treat-insecure-origin-as-secure={self.browser_ws_url}",
             f"--unsafely-treat-insecure-origin-as-secure={self.backend_ws_base}",
-            "--disable-features=BlockInsecurePrivateNetworkRequests,BlockInsecurePrivateNetworkRequestsFromPrivateNetwork,ExternalProtocolHandler,PrivateNetworkAccessPermissionPrompt,LocalNetworkAccessChecks",
+            "--disable-features=ExternalProtocolHandler",
         ]
 
     async def start(self) -> None:

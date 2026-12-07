@@ -178,10 +178,7 @@ export const Login: React.FC = () => {
 
       const { access_token, role } = backendRes.data;
 
-      // Store platform JWT
-      localStorage.setItem('voicebot_token', access_token);
-
-      // Retrieve authenticated user profile
+      // Retrieve authenticated user profile before persisting token
       const meResponse = await api.get('/auth/me', {
         headers: {
           Authorization: `Bearer ${access_token}`,
@@ -190,7 +187,7 @@ export const Login: React.FC = () => {
 
       login(
         access_token,
-        role,
+        meResponse.data.role || role,
         meResponse.data.email,
         meResponse.data.id,
         meResponse.data.name
@@ -303,17 +300,14 @@ export const Login: React.FC = () => {
       });
 
       const { access_token, role } = response.data;
-      
-      // Store token and query user details to restore state
-      localStorage.setItem('voicebot_token', access_token);
-      
+
       const meResponse = await api.get('/auth/me', {
         headers: {
           Authorization: `Bearer ${access_token}`,
         },
       });
 
-      login(access_token, role, meResponse.data.email, meResponse.data.id);
+      login(access_token, meResponse.data.role || role, meResponse.data.email, meResponse.data.id, meResponse.data.name);
       navigate(from, { replace: true });
     } catch (err: any) {
       if (err.response?.status === 401) {

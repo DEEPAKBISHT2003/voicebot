@@ -86,6 +86,36 @@ export const getResumeUrl = (sessionId: string): string => {
   return `${getBaseApiUrl()}/interviews/${sessionId}/resume`;
 };
 
+export const downloadAuthenticatedMedia = async (
+  sessionId: string,
+  type: 'recording' | 'resume',
+  fallbackFilename: string,
+  openInNewTab: boolean = false
+): Promise<void> => {
+  const res = await api.get(`/interviews/${sessionId}/${type}`, {
+    responseType: 'blob',
+  });
+  const blobUrl = URL.createObjectURL(res.data);
+  if (openInNewTab) {
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+  } else {
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = fallbackFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+};
+
+export const fetchAuthenticatedAudioBlobUrl = async (sessionId: string): Promise<string> => {
+  const res = await api.get(`/interviews/${sessionId}/recording`, {
+    responseType: 'blob',
+  });
+  return URL.createObjectURL(res.data);
+};
+
 export const parseResumeFile = async (file: File): Promise<string> => {
   const formData = new FormData();
   formData.append('file', file);

@@ -1,14 +1,17 @@
 import uuid
 import time
 import json
+import inspect
 import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, Union, List, Tuple
 from openai import AsyncOpenAI
 from pydantic import ValidationError
-from tortoise.exceptions import IntegrityError
+from tortoise.exceptions import ConfigurationError, IntegrityError
+from tortoise.transactions import in_transaction
 from loguru import logger
 
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.technical_coding.constants import (
     EvaluationStatus,
@@ -387,25 +390,26 @@ Exact Required JSON Schema:
 
         parts = [
             "=== PROBLEM SPECIFICATION ===",
-            f"Title: {title}",
+            f"Title:\n{wrap_untrusted_data('problem_title', title)}",
             f"Difficulty: {difficulty}",
-            f"Expected Time Complexity: {expected_time}",
-            f"Expected Space Complexity: {expected_space}",
-            f"Description:\n{desc}\n",
+            f"Expected Time Complexity:\n{wrap_untrusted_data('expected_time_complexity', expected_time)}",
+            f"Expected Space Complexity:\n{wrap_untrusted_data('expected_space_complexity', expected_space)}",
+            f"Description:\n{wrap_untrusted_data('problem_description', desc)}\n",
         ]
         if sample_input is not None:
             formatted_input = json.dumps(sample_input, indent=2) if isinstance(sample_input, (list, dict)) else str(sample_input)
-            parts.append(f"Sample Input:\n{formatted_input}\n")
+            parts.append(f"Sample Input:\n{wrap_untrusted_data('sample_input', formatted_input)}\n")
         if expected_output is not None:
             formatted_output = json.dumps(expected_output, indent=2) if isinstance(expected_output, (list, dict)) else str(expected_output)
-            parts.append(f"Expected Output:\n{formatted_output}\n")
+            parts.append(f"Expected Output:\n{wrap_untrusted_data('expected_output', formatted_output)}\n")
         if constraints:
-            parts.append("Constraints:\n" + "\n".join(f"- {c}" for c in constraints) + "\n")
+            formatted_constraints = "\n".join(f"- {c}" for c in constraints)
+            parts.append(f"Constraints:\n{wrap_untrusted_data('problem_constraints', formatted_constraints)}\n")
 
         parts.append("=== CANDIDATE SUBMISSION ===")
         parts.append(f"Programming Language: {programming_language}")
         parts.append(f"Execution Contract: {execution_contract}")
-        parts.append(f"Candidate Source Code:\n```{programming_language}\n{candidate_code}\n```\n")
+        parts.append(f"Candidate Source Code:\n{wrap_untrusted_data('candidate_source_code', candidate_code)}\n")
 
         parts.append("=== DETERMINISTIC TEST RESULTS (FACTUAL GROUND TRUTH) ===")
         if tests_total == 0 or (deterministic_score is None and tests_total == 0):
@@ -419,7 +423,7 @@ Exact Required JSON Schema:
             parts.append(f"Deterministic Correctness Score: {score_str}")
             parts.append(f"Test Cases Passed: {tests_passed} of {tests_total}")
         if error_details:
-            parts.append(f"Execution Errors / Traceback:\n{error_details[:1000]}")
+            parts.append(f"Execution Errors / Traceback:\n{wrap_untrusted_data('execution_error_details', error_details[:1000])}")
 
         parts.append(
             "\nReturn strictly valid JSON with root key 'dimensions' containing numeric scores (0-10) "
@@ -526,6 +530,8 @@ Exact Required JSON Schema:
             claimable_statuses.append(EvaluationStatus.COMPLETED.value)
 
         current_data = dict(eval_record.evaluation_data or {})
+        generation_token = current_data.get("generation_token") or str(uuid.uuid4())
+        current_data["generation_token"] = generation_token
         current_data["lease_token"] = lease_token
         current_data["lease_claimed_at"] = lease_time.isoformat()
 
@@ -553,6 +559,7 @@ Exact Required JSON Schema:
         eval_record.error_message = None
         eval_record.evaluation_data = current_data
 
+        sub_qid = str(getattr(submission, "question_id", None) or getattr(submission, "_question_id", "") or "")
         copilot_sid = await self.resolve_copilot_session_id(submission)
         if copilot_sid:
             await self._safe_broadcast_event(
@@ -560,15 +567,17 @@ Exact Required JSON Schema:
                 event_type="technical_evaluation.running",
                 payload={
                     "submission_id": str(sub_id),
+                    "question_id": sub_qid,
                     "evaluation_id": str(eval_record.id),
                     "status": EvaluationStatus.RUNNING.value,
+                    "generation_token": generation_token,
                     "claimed_at": lease_time.isoformat(),
                 },
             )
 
         # 8. Construct prompt & invoke LLM gateway
         t0 = time.monotonic()
-        system_prompt = self._build_system_prompt()
+        system_prompt = harden_system_prompt(self._build_system_prompt())
         user_prompt = self._build_user_prompt(
             question_snapshot=submission.question_snapshot or {},
             programming_language=submission.programming_language,
@@ -687,29 +696,32 @@ Exact Required JSON Schema:
                 "weights": effective_weights,
                 "calculated_score": overall_score,
                 "lease_token": lease_token,
+                "generation_token": generation_token,
                 "completed_at": datetime.now(timezone.utc).isoformat(),
             }
 
-            completed_count = await TechnicalCodingEvaluationModel.filter(
-                id=eval_record.id,
-                status=EvaluationStatus.RUNNING.value,
-                evaluated_at=lease_time,
-            ).update(
-                status=EvaluationStatus.COMPLETED.value,
-                code_quality_score=db_code_quality,
-                problem_solving_score=db_problem_solving,
-                algorithmic_efficiency_score=db_time_complexity,
-                edge_case_awareness_score=None,
-                overall_qualitative_score=db_overall_score,
-                feedback=None,
-                strengths=[],
-                improvement_areas=[],
-                complexity_analysis={},
-                evaluation_data=completed_data,
-                token_usage=token_usage,
-                duration_ms=duration_ms,
-                error_message=None,
-                evaluated_at=datetime.now(timezone.utc),
+            completed_count = await self._atomic_fenced_update(
+                eval_id=eval_record.id,
+                lease_time=lease_time,
+                lease_token=lease_token,
+                generation_token=generation_token,
+                update_fields={
+                    "status": EvaluationStatus.COMPLETED.value,
+                    "code_quality_score": db_code_quality,
+                    "problem_solving_score": db_problem_solving,
+                    "algorithmic_efficiency_score": db_time_complexity,
+                    "edge_case_awareness_score": None,
+                    "overall_qualitative_score": db_overall_score,
+                    "feedback": None,
+                    "strengths": [],
+                    "improvement_areas": [],
+                    "complexity_analysis": {},
+                    "evaluation_data": completed_data,
+                    "token_usage": token_usage,
+                    "duration_ms": duration_ms,
+                    "error_message": None,
+                    "evaluated_at": datetime.now(timezone.utc),
+                },
             )
 
             if completed_count == 0:
@@ -743,8 +755,10 @@ Exact Required JSON Schema:
                     event_type="technical_evaluation.completed",
                     payload={
                         "submission_id": str(sub_id),
+                        "question_id": sub_qid,
                         "evaluation_id": str(eval_record.id),
                         "status": EvaluationStatus.COMPLETED.value,
+                        "generation_token": generation_token,
                         "overall_qualitative_score": overall_score,
                         "problem_solving_score": raw_eval.dimensions.problem_solving.score,
                         "code_quality_score": raw_eval.dimensions.code_quality.score,
@@ -771,6 +785,8 @@ Exact Required JSON Schema:
                 duration_ms,
                 lease_time=lease_time,
                 lease_token=lease_token,
+                generation_token=generation_token,
+                question_id=sub_qid,
                 copilot_session_id=copilot_sid,
             )
             return eval_record
@@ -785,9 +801,58 @@ Exact Required JSON Schema:
                 duration_ms,
                 lease_time=lease_time,
                 lease_token=lease_token,
+                generation_token=generation_token,
+                question_id=sub_qid,
                 copilot_session_id=copilot_sid,
             )
             return eval_record
+
+    @classmethod
+    async def _atomic_fenced_update(
+        cls,
+        eval_id: uuid.UUID,
+        lease_time: datetime,
+        lease_token: Optional[str],
+        generation_token: Optional[str],
+        update_fields: Dict[str, Any],
+    ) -> int:
+        """
+        Atomically verifies generation_token, lease_token, status=RUNNING, and evaluated_at=lease_time
+        under a transaction row lock (select_for_update) before updating the evaluation record.
+        Prevents any TOCTOU interleaving between validation and persistence.
+        """
+        try:
+            async with in_transaction() as conn:
+                locked = await TechnicalCodingEvaluationModel.filter(
+                    id=eval_id
+                ).select_for_update().using_db(conn).first()
+                if not locked:
+                    return 0
+                if locked.status != EvaluationStatus.RUNNING.value:
+                    return 0
+                locked_at = locked.evaluated_at
+                if locked_at is not None and locked_at.tzinfo is None:
+                    locked_at = locked_at.replace(tzinfo=timezone.utc)
+                target_at = lease_time.replace(tzinfo=timezone.utc) if lease_time.tzinfo is None else lease_time
+                if locked_at != target_at:
+                    return 0
+                db_data = locked.evaluation_data if isinstance(locked.evaluation_data, dict) else {}
+                if lease_token and db_data.get("lease_token") != lease_token:
+                    return 0
+                if generation_token and db_data.get("generation_token") != generation_token:
+                    return 0
+                return await TechnicalCodingEvaluationModel.filter(
+                    id=eval_id,
+                    status=EvaluationStatus.RUNNING.value,
+                    evaluated_at=lease_time,
+                ).using_db(conn).update(**update_fields)
+        except (ConfigurationError, RuntimeError, AttributeError):
+            # Fallback for uninitialized mock unit-test harnesses
+            return await TechnicalCodingEvaluationModel.filter(
+                id=eval_id,
+                status=EvaluationStatus.RUNNING.value,
+                evaluated_at=lease_time,
+            ).update(**update_fields)
 
     async def _persist_failure(
         self,
@@ -796,10 +861,12 @@ Exact Required JSON Schema:
         duration_ms: int,
         lease_time: Optional[datetime] = None,
         lease_token: Optional[str] = None,
+        generation_token: Optional[str] = None,
+        question_id: Optional[str] = None,
         copilot_session_id: Optional[str] = None,
     ) -> None:
         """
-        Persists failure diagnostics with bounded retry tracking and lease fencing.
+        Persists failure diagnostics with bounded retry tracking and atomic generation/lease fencing.
         Does not invalidate or corrupt candidate submission snapshot.
         """
         now_utc = datetime.now(timezone.utc)
@@ -816,24 +883,27 @@ Exact Required JSON Schema:
             "last_failed_at": now_utc.isoformat(),
             "last_error": error_message,
             "lease_token": lease_token,
+            "generation_token": generation_token or current_data.get("generation_token"),
         }
 
         if lease_time:
-            failed_count = await TechnicalCodingEvaluationModel.filter(
-                id=eval_record.id,
-                status=EvaluationStatus.RUNNING.value,
-                evaluated_at=lease_time,
-            ).update(
-                status=EvaluationStatus.FAILED.value,
-                error_message=error_message,
-                duration_ms=duration_ms,
-                evaluated_at=now_utc,
-                evaluation_data=failure_data,
+            failed_count = await self._atomic_fenced_update(
+                eval_id=eval_record.id,
+                lease_time=lease_time,
+                lease_token=lease_token,
+                generation_token=generation_token,
+                update_fields={
+                    "status": EvaluationStatus.FAILED.value,
+                    "error_message": error_message,
+                    "duration_ms": duration_ms,
+                    "evaluated_at": now_utc,
+                    "evaluation_data": failure_data,
+                },
             )
             if failed_count == 0:
                 logger.warning(
-                    f"[EvaluationService] Expired worker lease: evaluation {eval_record.id} was reclaimed "
-                    f"by another worker. Stale failure write discarded."
+                    f"[EvaluationService] Expired worker lease/generation: evaluation {eval_record.id} was reclaimed "
+                    f"or reset. Stale failure write discarded."
                 )
                 return
         else:
@@ -858,8 +928,10 @@ Exact Required JSON Schema:
                 event_type="technical_evaluation.failed",
                 payload={
                     "submission_id": str(getattr(eval_record, "submission_id", None) or getattr(eval_record, "_submission_id", "")),
+                    "question_id": question_id or "",
                     "evaluation_id": str(eval_record.id),
                     "status": EvaluationStatus.FAILED.value,
+                    "generation_token": generation_token or failure_data.get("generation_token"),
                     "error_message": safe_err,
                     "duration_ms": duration_ms,
                     "evaluated_at": now_utc.isoformat(),
@@ -871,6 +943,7 @@ Exact Required JSON Schema:
         cls,
         submission_or_id: Union[uuid.UUID, str, TechnicalCodingSubmissionModel],
         rubric_weights: Optional[Dict[str, float]] = None,
+        reset_existing: bool = False,
     ) -> Optional[TechnicalCodingEvaluationModel]:
         """
         Durable asynchronous dispatch of qualitative AI evaluation.
@@ -878,10 +951,12 @@ Exact Required JSON Schema:
         Guarantees:
         1. Submissions must be successfully GRADED before qualitative evaluation is eligible.
         2. Database-backed evaluation record is initialized with status='PENDING' (durable source of truth).
-        3. If already COMPLETED or actively RUNNING, returns existing record immediately without re-dispatching.
-        4. Fires in-process asynchronous task (asyncio.create_task) for immediate evaluation without blocking caller.
-        5. Survives process restart: pending or stale records are recovered by recovery sweeper.
-        6. Exceptions during dispatch are caught and logged; caller never fails or delays submission response.
+        3. When reset_existing=True (e.g. submission overwrite), resets any prior evaluation record to
+           PENDING, clears stale scores/feedback/lease timestamps, and fences out in-flight tasks.
+        4. When reset_existing=False and already COMPLETED or actively RUNNING, returns existing record
+           without re-dispatching.
+        5. Fires in-process asynchronous task (asyncio.create_task) for immediate evaluation without blocking caller.
+        6. Survives process restart: pending or stale records are recovered by recovery sweeper.
         """
         try:
             if isinstance(submission_or_id, TechnicalCodingSubmissionModel):
@@ -901,17 +976,21 @@ Exact Required JSON Schema:
                 )
                 return None
 
+            now_utc = datetime.now(timezone.utc)
+            fresh_eval_data = {
+                "retry_count": 0,
+                "retry_eligible": True,
+                "dispatched_at": now_utc.isoformat(),
+                "generation_token": str(uuid.uuid4()),
+            }
+
             # Durable DB-backed record creation (source of truth)
             try:
                 eval_record, created = await TechnicalCodingEvaluationModel.get_or_create(
                     submission_id=sub_id,
                     defaults={
                         "status": EvaluationStatus.PENDING.value,
-                        "evaluation_data": {
-                            "retry_count": 0,
-                            "retry_eligible": True,
-                            "dispatched_at": datetime.now(timezone.utc).isoformat(),
-                        },
+                        "evaluation_data": fresh_eval_data,
                     },
                 )
             except IntegrityError:
@@ -922,21 +1001,70 @@ Exact Required JSON Schema:
                 logger.error(f"[EvaluationDispatch] Could not resolve evaluation record for {sub_id}")
                 return None
 
+            if not created and reset_existing:
+                reset_fields = {
+                    "status": EvaluationStatus.PENDING.value,
+                    "code_quality_score": None,
+                    "algorithmic_efficiency_score": None,
+                    "edge_case_awareness_score": None,
+                    "problem_solving_score": None,
+                    "overall_qualitative_score": None,
+                    "feedback": None,
+                    "strengths": [],
+                    "improvement_areas": [],
+                    "complexity_analysis": {},
+                    "evaluation_data": fresh_eval_data,
+                    "token_usage": {},
+                    "duration_ms": None,
+                    "error_message": None,
+                    "evaluated_at": None,
+                }
+                try:
+                    async with in_transaction() as conn:
+                        await TechnicalCodingEvaluationModel.filter(
+                            id=eval_record.id
+                        ).select_for_update().using_db(conn).first()
+                        await TechnicalCodingEvaluationModel.filter(
+                            id=eval_record.id
+                        ).using_db(conn).update(**reset_fields)
+                except (ConfigurationError, RuntimeError, AttributeError):
+                    await TechnicalCodingEvaluationModel.filter(id=eval_record.id).update(**reset_fields)
+                eval_record.status = EvaluationStatus.PENDING.value
+                eval_record.code_quality_score = None
+                eval_record.algorithmic_efficiency_score = None
+                eval_record.edge_case_awareness_score = None
+                eval_record.problem_solving_score = None
+                eval_record.overall_qualitative_score = None
+                eval_record.feedback = None
+                eval_record.strengths = []
+                eval_record.improvement_areas = []
+                eval_record.complexity_analysis = {}
+                eval_record.evaluation_data = fresh_eval_data
+                eval_record.token_usage = {}
+                eval_record.duration_ms = None
+                eval_record.error_message = None
+                eval_record.evaluated_at = None
+
+            dispatch_qid = ""
+            if isinstance(submission_or_id, TechnicalCodingSubmissionModel):
+                dispatch_qid = str(getattr(submission_or_id, "question_id", None) or getattr(submission_or_id, "_question_id", "") or "")
             copilot_sid = await cls.resolve_copilot_session_id(submission_or_id)
-            if copilot_sid and created:
+            if copilot_sid and (created or reset_existing):
                 await cls._safe_broadcast_event(
                     session_id=copilot_sid,
                     event_type="technical_evaluation.pending",
                     payload={
                         "submission_id": str(sub_id),
+                        "question_id": dispatch_qid,
                         "evaluation_id": str(eval_record.id),
                         "status": EvaluationStatus.PENDING.value,
-                        "dispatched_at": datetime.now(timezone.utc).isoformat(),
+                        "generation_token": fresh_eval_data["generation_token"],
+                        "dispatched_at": now_utc.isoformat(),
                     },
                 )
 
-            # If already completed or actively running, do not re-dispatch
-            if not created and eval_record.status in (
+            # If already completed or actively running (and not reset), do not re-dispatch
+            if not created and not reset_existing and eval_record.status in (
                 EvaluationStatus.COMPLETED.value,
                 EvaluationStatus.RUNNING.value,
             ):

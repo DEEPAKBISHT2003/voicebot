@@ -5,6 +5,7 @@ from typing import Optional, Dict, Any, Union
 import uuid
 from openai import AsyncOpenAI
 from loguru import logger
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
 from services.copilot.src.services.unified_qa_worker import (
@@ -54,12 +55,15 @@ class CandidateEvaluationService:
 You are an expert technical interviewer. Evaluate the candidate's last spoken response against the target job description, candidate resume, and the question asked (if available).
 
 Context:
-- Target Job Description: {jd}
-- Candidate Resume: {resume}
-- Question Asked: {question}
+- Target Job Description:
+{wrap_untrusted_data("job_description", jd)}
+- Candidate Resume:
+{wrap_untrusted_data("candidate_resume", resume)}
+- Question Asked:
+{wrap_untrusted_data("question_asked", question)}
 
 Candidate Response:
-"{candidate_response}"
+{wrap_untrusted_data("candidate_response", candidate_response)}
 
 Evaluate the candidate's response and output a structured JSON object with the following fields:
 1. "question_asker": "string (name of the role that asked the question, default is 'Interviewer')"
@@ -82,6 +86,7 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
             t0 = time.monotonic()
             chat_completion = await self.client.chat.completions.create(
                 messages=[
+                    {"role": "system", "content": harden_system_prompt("You are an expert technical interviewer. Evaluate the candidate's spoken response objectively.")},
                     {"role": "user", "content": prompt}
                 ],
                 model=self.model,
@@ -185,13 +190,13 @@ Evaluate these four dimensions:
 Communication style: Do not penalize conversational fillers ("uh", "basically"), natural pauses, or accent.
 
 Interviewer Question:
-{question.strip()}
+{wrap_untrusted_data("interviewer_question", question.strip())}
 
 Candidate Answer:
-{answer.strip()}
+{wrap_untrusted_data("candidate_answer", answer.strip())}
 
 Candidate Resume:
-{resume.strip() if resume and resume.strip() else "None provided"}
+{wrap_untrusted_data("candidate_resume", resume.strip() if resume and resume.strip() else "None provided")}
 
 Return ONLY valid JSON:
 
@@ -211,6 +216,7 @@ No additional fields.
             chat_completion = await asyncio.wait_for(
                 self.client.chat.completions.create(
                     messages=[
+                        {"role": "system", "content": harden_system_prompt("You are an expert technical interviewer. Evaluate the candidate's answer objectively.")},
                         {"role": "user", "content": prompt}
                     ],
                     model=self.model,

@@ -1025,12 +1025,12 @@ class TestPhase6B3SubmissionAPI:
 class TestPhase6BSubmissionLockAndProgression:
     """Focused tests for Phase 6B persisted single-accepted-submission lock & progression."""
 
-    def test_27_first_accepted_locks_and_second_different_key_rejected_409(self):
+    def test_27_second_submission_different_key_overwrites_existing_in_place(self):
         async def _test():
             sess_id = uuid.uuid4()
             q_id = uuid.uuid4()
             q = make_test_question(sess_id, q_id)
-            accepted_sub = TechnicalCodingSubmissionModel(
+            existing_sub = TechnicalCodingSubmissionModel(
                 id=uuid.uuid4(),
                 technical_session_id=sess_id,
                 question_id=q_id,
@@ -1039,31 +1039,38 @@ class TestPhase6BSubmissionLockAndProgression:
                 candidate_code="def solve(): return 1",
                 programming_language="python",
                 status=SubmissionStatus.GRADED.value,
+                execution_status=ExecutionStatus.SUCCESS.value,
+                grading_status=GradingStatus.PASSED.value,
+                deterministic_score=100,
+                tests_total=2,
+                tests_passed=2,
+                visible_tests_passed=1,
+                visible_tests_total=1,
+                hidden_tests_passed=1,
+                hidden_tests_total=1,
+                candidate_test_results=[],
+                full_test_results=[],
             )
 
             with patch.object(TechnicalSubmissionService, "validate_session_and_question_integrity", AsyncMock(return_value=q)), \
-                 patch.object(TechnicalSubmissionService, "allocate_next_submission_number", AsyncMock(return_value=2)), \
-                 patch.object(TechnicalSubmissionService, "get_accepted_submission_for_question", AsyncMock(return_value=accepted_sub)), \
+                 patch.object(TechnicalSubmissionService, "_find_existing_submission_for_question", AsyncMock(return_value=existing_sub)), \
+                 patch.object(TechnicalSubmissionService, "_overwrite_existing_submission", AsyncMock(return_value=existing_sub)) as mock_overwrite, \
                  patch("services.copilot.src.technical_coding.submission_service.TechnicalCodingSessionModel.get_or_none", AsyncMock(return_value=None)), \
-                 patch("services.copilot.src.technical_coding.session_service.TechnicalSessionService.validate_candidate_token", AsyncMock(return_value={
-                     "valid": True,
-                     "status": TechnicalSessionStatus.IN_PROGRESS.value,
-                     "session_id": str(uuid.uuid4()),
-                     "technical_session_id": str(sess_id),
-                     "languages": ["python", "javascript"],
-                     "question": {"id": str(q_id), "supported_languages": ["python", "javascript"], "is_submitted": True},
-                 })), \
                  patch.object(TechnicalSubmissionService, "check_idempotency_and_replay", AsyncMock(return_value=(None, False))):
-                with pytest.raises(HTTPException) as exc:
-                    await TechnicalSubmissionService.submit_candidate_code(
-                        token="t" * 24,
-                        language="python",
-                        source_code="def solve(): return 2",
-                        question_id=str(q_id),
-                        idempotency_key="key-2",
-                    )
-                assert exc.value.status_code == 409
-                assert "already been submitted" in exc.value.detail
+                sub, is_replay = await TechnicalSubmissionService.create_submission_snapshot(
+                    technical_session_id=sess_id,
+                    question_id=q_id,
+                    programming_language="javascript",
+                    candidate_code="function solve() { return 2; }",
+                    idempotency_key="key-2",
+                )
+                assert is_replay is False
+                assert sub.id == existing_sub.id
+                mock_overwrite.assert_awaited_once()
+                call_kw = mock_overwrite.call_args.kwargs
+                assert call_kw["clean_lang"] == "javascript"
+                assert call_kw["candidate_code"] == "function solve() { return 2; }"
+                assert call_kw["clean_key"] == "key-2"
 
         run_async(_test())
 
@@ -1112,7 +1119,7 @@ class TestPhase6BSubmissionLockAndProgression:
 
         run_async(_test())
 
-    def test_29_concurrent_submissions_with_different_keys_allow_only_one_accepted(self):
+    def test_29_concurrent_submissions_with_different_keys_keep_single_overwritten_record(self):
         async def _test():
             sess_id = uuid.uuid4()
             q_id = uuid.uuid4()
@@ -1126,16 +1133,25 @@ class TestPhase6BSubmissionLockAndProgression:
             async def fake_tx():
                 yield MagicMock()
 
-            async def fake_allocate(qid, conn=None):
-                return len(persisted) + 1
+            def _make_q_filter():
+                m = MagicMock()
+                m.select_for_update.return_value.using_db.return_value.first = AsyncMock(return_value=q)
+                return m
 
-            async def fake_get_accepted(**kwargs):
+            async def fake_find_existing(**kwargs):
                 return persisted[0] if persisted else None
 
             async def fake_create(**kwargs):
                 sub = MagicMock(**kwargs)
+                sub.id = kwargs["id"]
                 persisted.append(sub)
                 return sub
+
+            async def fake_overwrite(**kwargs):
+                existing = kwargs["existing"]
+                existing.candidate_code = kwargs["candidate_code"]
+                existing.idempotency_key = kwargs["clean_key"]
+                return existing
 
             async def serialized_call(key: str):
                 async with lock:
@@ -1148,10 +1164,11 @@ class TestPhase6BSubmissionLockAndProgression:
                     )
 
             with patch("services.copilot.src.technical_coding.submission_service.in_transaction", fake_tx), \
+                 patch.object(TechnicalCodingQuestionModel, "filter", side_effect=lambda **kw: _make_q_filter()), \
                  patch.object(TechnicalSubmissionService, "validate_session_and_question_integrity", AsyncMock(return_value=q)), \
                  patch.object(TechnicalSubmissionService, "check_idempotency_and_replay", AsyncMock(return_value=(None, False))), \
-                 patch.object(TechnicalSubmissionService, "allocate_next_submission_number", side_effect=fake_allocate), \
-                 patch.object(TechnicalSubmissionService, "get_accepted_submission_for_question", side_effect=fake_get_accepted), \
+                 patch.object(TechnicalSubmissionService, "_find_existing_submission_for_question", side_effect=fake_find_existing), \
+                 patch.object(TechnicalSubmissionService, "_overwrite_existing_submission", side_effect=fake_overwrite), \
                  patch("services.copilot.src.technical_coding.submission_service.TechnicalCodingSessionModel.get_or_none", AsyncMock(return_value=None)), \
                  patch.object(TechnicalCodingSubmissionModel, "create", AsyncMock(side_effect=fake_create)):
                 r1, r2 = await asyncio.gather(
@@ -1161,33 +1178,48 @@ class TestPhase6BSubmissionLockAndProgression:
                 )
                 successes = [r for r in (r1, r2) if not isinstance(r, Exception)]
                 failures = [r for r in (r1, r2) if isinstance(r, Exception)]
-                assert len(successes) == 1, f"Expected 1 success, got failures={failures}"
-                assert len(failures) == 1
-                assert "already been submitted" in str(failures[0])
+                assert len(successes) == 2, f"Expected 2 successes, got failures={failures}"
+                assert len(persisted) == 1
+                assert persisted[0].submission_number == 1
 
         asyncio.run(_test())
 
-    def test_30_run_rejected_with_409_after_accepted_submission(self):
+    def test_30_run_allowed_after_accepted_submission_while_published(self):
         from services.copilot.src.technical_coding.execution_service import TechnicalExecutionService
         from services.copilot.src.technical_coding.execution_schemas import CandidateCodeExecutionRequest
+        from services.copilot.src.technical_coding.rate_limiter import candidate_execution_rate_limiter
 
         async def _test():
-            svc = TechnicalExecutionService(execution_client=MagicMock())
+            mock_client = MagicMock()
+            mock_exec_res = MagicMock()
+            mock_exec_res.status = "ACCEPTED"
+            mock_exec_res.stdout = "1\n"
+            mock_exec_res.stderr = ""
+            mock_exec_res.compile_output = ""
+            mock_exec_res.execution_time_ms = 12
+            mock_exec_res.memory_used_kb = 1024
+            mock_client.execute_code = AsyncMock(return_value=mock_exec_res)
+
+            svc = TechnicalExecutionService(execution_client=mock_client)
             req = CandidateCodeExecutionRequest(token="t" * 24, language="python", source_code="print(1)")
+            tech_sid = str(uuid.uuid4())
             with patch(
                 "services.copilot.src.technical_coding.execution_service.TechnicalSessionService.validate_candidate_token",
                 AsyncMock(return_value={
                     "valid": True,
                     "status": TechnicalSessionStatus.IN_PROGRESS.value,
                     "session_id": str(uuid.uuid4()),
-                    "technical_session_id": str(uuid.uuid4()),
+                    "technical_session_id": tech_sid,
                     "languages": ["python"],
                     "question": {"id": str(uuid.uuid4()), "supported_languages": ["python"], "is_submitted": True},
                 }),
-            ):
-                with pytest.raises(HTTPException) as exc:
-                    await svc.execute_code(req, client_ip="127.0.0.1")
-                assert exc.value.status_code == 409
+            ), patch.object(candidate_execution_rate_limiter, "is_rate_limited", return_value=(False, 0)), \
+               patch.object(candidate_execution_rate_limiter, "acquire_slot", return_value=True), \
+               patch.object(candidate_execution_rate_limiter, "release_slot"), \
+               patch.object(candidate_execution_rate_limiter, "record_execution"):
+                res = await svc.execute_code(req, client_ip="127.0.0.1")
+                assert res.status == "ACCEPTED"
+                mock_client.execute_code.assert_awaited_once()
 
         run_async(_test())
 

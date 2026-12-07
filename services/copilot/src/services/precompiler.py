@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from loguru import logger
 from openai import AsyncOpenAI
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 
 
@@ -159,14 +160,10 @@ class SessionPreCompiler:
 Your job is to analyze the Target Job Description and Candidate Resume below to pre-compile the session profile and generate all initial interview questions in a single structured JSON response.
 
 Job Description:
-\"\"\"
-{clean_jd}
-\"\"\"
+{wrap_untrusted_data("job_description", clean_jd)}
 
 Candidate Resume:
-\"\"\"
-{clean_resume}
-\"\"\"
+{wrap_untrusted_data("candidate_resume", clean_resume)}
 
 Requirements:
 1. "candidate_name": The candidate's full name extracted accurately from the resume. If missing or unclear, output "Candidate".
@@ -217,7 +214,10 @@ Respond ONLY with valid JSON. Do not include markdown fences or extraneous comme
             t0 = time.monotonic()
             chat_completion = await asyncio.wait_for(
                 self.client.chat.completions.create(
-                    messages=[{"role": "user", "content": prompt}],
+                    messages=[
+                        {"role": "system", "content": harden_system_prompt("You are an elite AI technical interview copilot systems architect.")},
+                        {"role": "user", "content": prompt}
+                    ],
                     model=self.model,
                     response_format={"type": "json_object"},
                     temperature=0.2

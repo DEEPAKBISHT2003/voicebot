@@ -1,12 +1,9 @@
 FROM python:3.12-slim
 
-# Set environment variables
+# Set environment variables (secrets must be injected at runtime, never baked into image layers)
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPATH=/app \
-    JWT_SECRET_KEY=voicebot_super_secret_jwt_key_2026_change_in_production \
-    ADMIN_EMAIL=admin@voicebot.com \
-    ADMIN_PASSWORD=AdminPassword123!
+    PYTHONPATH=/app
 
 WORKDIR /app
 
@@ -31,6 +28,9 @@ RUN mkdir -p /app/services && touch /app/services/__init__.py
 
 # Copy application code
 COPY . /app
+
+RUN useradd -m -u 10001 appuser && chown -R appuser:appuser /app
+USER appuser
 
 EXPOSE 8000
 

@@ -425,6 +425,34 @@ export interface InterviewerQuestion {
   evaluation_guidance?: string | null;
   created_at?: string | null;
   published_at?: string | null;
+  submission_state?: QuestionSubmissionState;
+  latest_submission?: InterviewerLatestSubmission | null;
+}
+
+export type QuestionSubmissionState =
+  | 'NOT_SUBMITTED'
+  | 'SUBMITTED'
+  | 'RUNNING_EVALUATION'
+  | 'EVALUATED'
+  | 'EVALUATION_FAILED';
+
+export interface InterviewerLatestSubmission {
+  submission_id: string;
+  status: string;
+  execution_status?: string | null;
+  grading_status?: string | null;
+  programming_language?: string | null;
+  deterministic_score?: number | null;
+  tests_passed?: number;
+  tests_total?: number;
+  submitted_at?: string | null;
+  graded_at?: string | null;
+  evaluation_status?: string | null;
+  overall_qualitative_score?: number | null;
+  evaluation_feedback?: string | null;
+  evaluation_error?: string | null;
+  evaluated_at?: string | null;
+  generation_token?: string | null;
 }
 
 export interface QuestionGenerationPayload {
@@ -593,8 +621,9 @@ export const controlTechnicalCodingRound = async (
 export const getCandidatePublishedQuestion = async (
   token: string
 ): Promise<CandidateQuestion | null> => {
-  const res = await axios.get<CandidateQuestion | null>(
-    `/api/copilot/technical-coding/candidate/question?token=${encodeURIComponent(token)}`
+  const res = await axios.post<CandidateQuestion | null>(
+    '/api/copilot/technical-coding/candidate/question',
+    { token }
   );
   return res.data;
 };
@@ -614,6 +643,23 @@ export const getCandidateTechnicalCodingWebSocketUrl = (_token?: string): string
   const host = window.location.host;
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${host}/api/copilot/technical-coding/candidate/ws`;
+};
+
+export const getInterviewerTechnicalCodingWebSocketUrl = (sessionId: string): string => {
+  const base = import.meta.env.VITE_COPILOT_URL || '';
+  if (base) {
+    try {
+      const parsedUrl = new URL(base);
+      const wsProtocol = parsedUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProtocol}//${parsedUrl.host}/api/copilot/${sessionId}/technical-coding/ws`;
+    } catch (e) {
+      console.warn('[InterviewerWS] Failed to parse VITE_COPILOT_URL', e);
+    }
+  }
+
+  const host = window.location.host;
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${host}/api/copilot/${sessionId}/technical-coding/ws`;
 };
 
 export const startCopilot = async (data: StartCopilotRequest): Promise<StartCopilotResponse> => {

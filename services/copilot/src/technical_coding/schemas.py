@@ -470,6 +470,8 @@ class InterviewerQuestionResponse(BaseModel):
     evaluation_guidance: Optional[str] = None
     created_at: Optional[str] = None
     published_at: Optional[str] = None
+    submission_state: str = "NOT_SUBMITTED"
+    latest_submission: Optional[Dict[str, Any]] = None
 
 
 class QuestionUpdateRequest(BaseModel):

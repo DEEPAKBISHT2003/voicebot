@@ -11,6 +11,7 @@ import inspect
 
 from services.copilot.src.api.deps import get_copilot_sessions_ws, get_copilot_repo_ws
 from services.copilot.src.auth import WebSocketTicketError, ws_ticket_manager
+from services.auth.src.internal_auth import verify_internal_ws_token
 from services.copilot.src.services.repository import CopilotRepository
 from services.copilot.src.engine.session import CopilotSessionEngine
 from services.copilot.src.pipeline.builder import CopilotPipelineBuilder
@@ -79,6 +80,12 @@ async def websocket_endpoint(
             ticket_claims = ws_ticket_manager.consume_ticket(raw_ticket, session_id=session_id)
         except WebSocketTicketError as te:
             logger.warning(f"[CopilotWS] Rejected unauthenticated/invalid dashboard WebSocket for session={session_id}: {te}")
+            await websocket.close(code=1008, reason="Unauthorized")
+            return
+    else:
+        raw_internal_token = websocket.query_params.get("internal_token")
+        if not verify_internal_ws_token(raw_internal_token, session_id=session_id, mode=mode):
+            logger.warning(f"[CopilotWS] Rejected unauthenticated internal bot WebSocket (mode={mode}) for session={session_id}")
             await websocket.close(code=1008, reason="Unauthorized")
             return
 

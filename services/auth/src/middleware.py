@@ -44,12 +44,13 @@ async def record_user_activity(user_id: str, session_id: Optional[str] = None, f
     now_dt = datetime.datetime.now(datetime.timezone.utc)
 
     try:
-        await UserModel.filter(id=user_id).update(last_activity_at=now_dt)
+        await UserModel.filter(id=user_id, is_active=True).update(last_activity_at=now_dt)
         if session_id:
-            await UserSessionModel.filter(session_id=session_id).update(
-                last_seen_at=now_dt,
+            await UserSessionModel.filter(
+                session_id=session_id,
                 is_active=True,
-            )
+                logout_at__isnull=True,
+            ).update(last_seen_at=now_dt)
         return True
     except Exception as e:
         logger.warning(f"[ActivityTracking] Failed to update activity for user {user_id}: {e}")

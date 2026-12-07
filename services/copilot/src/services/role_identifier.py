@@ -5,6 +5,7 @@ from typing import List, Dict, Any, Optional, Union
 import uuid
 from loguru import logger
 from openai import AsyncOpenAI
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
 
@@ -106,16 +107,16 @@ CRITICAL RULES:
 
         user_prompt = f"""Context:
 - Target Job Description:
-{jd or 'Not provided'}
+{wrap_untrusted_data("job_description", jd or "Not provided")}
 
 - Candidate Resume:
-{resume or 'Not provided'}
+{wrap_untrusted_data("candidate_resume", resume or "Not provided")}
 
 - Known Participants:
-{json.dumps(participants, indent=2)}
+{wrap_untrusted_data("known_participants", participants)}
 
 - Recent Conversation:
-{conversation_text}
+{wrap_untrusted_data("recent_conversation", conversation_text)}
 
 Analyze the dialogue and return a structured JSON object with EXACTLY this schema:
 {{
@@ -134,7 +135,7 @@ You must output ONLY valid JSON matching this schema. Do not output markdown cod
             t0 = time.monotonic()
             chat_completion = await self.client.chat.completions.create(
                 messages=[
-                    {"role": "system", "content": system_prompt},
+                    {"role": "system", "content": harden_system_prompt(system_prompt)},
                     {"role": "user", "content": user_prompt}
                 ],
                 model=self.model,

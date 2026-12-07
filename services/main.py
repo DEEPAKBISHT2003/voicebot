@@ -1,4 +1,5 @@
 import os
+import re
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -35,28 +36,43 @@ from services.auth.src.rate_limiter import validate_trusted_proxies_config
 from services.interview.src.repositories.postgres_repository import PostgresInterviewRepository
 from services.copilot.src.services.repository import CopilotRepository
 
-class AllowAllWebSocketOriginsMiddleware:
-    """ASGI Middleware to normalize Origin headers on WebSocket handshakes to prevent 403 Forbidden."""
-    def __init__(self, app):
+class WebSocketOriginValidationMiddleware:
+    """ASGI Middleware to enforce WebSocket Origin validation against allowed CORS origins."""
+    def __init__(self, app, allowed_origins: list[str] | None = None, allow_regex: str | None = None):
         self.app = app
+        self.allowed_origins = {o.rstrip("/") for o in (allowed_origins or [])}
+        self.allow_regex = re.compile(allow_regex) if allow_regex else None
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "websocket":
-            headers = []
-            host_val = b"localhost:8000"
+            origin_val = None
             for k, v in scope.get("headers", []):
-                if k.lower() == b"host":
-                    host_val = v
-                if k.lower() != b"origin":
-                    headers.append((k, v))
-            headers.append((b"origin", b"http://" + host_val))
-            scope["headers"] = headers
+                if k.lower() == b"origin":
+                    origin_val = v.decode("latin-1").strip().rstrip("/")
+                    break
+            if origin_val:
+                allowed = (origin_val in self.allowed_origins) or (
+                    self.allow_regex is not None and bool(self.allow_regex.match(origin_val))
+                )
+                if not allowed:
+                    logger.warning(f"[WebSocket] Rejected cross-origin handshake from Origin={origin_val}")
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
         await self.app(scope, receive, send)
+
+
+# Backward-compatible alias for unit tests importing the symbol name
+AllowAllWebSocketOriginsMiddleware = WebSocketOriginValidationMiddleware
+
+_is_production = os.getenv("ENVIRONMENT", "development").strip().lower() in {"production", "prod"}
 
 app = FastAPI(
     title="Voicebot Platform API",
     description="Unified AI Mock Interviewer & Copilot Backend API",
-    version="1.0.0"
+    version="1.0.0",
+    docs_url=None if _is_production else "/docs",
+    redoc_url=None if _is_production else "/redoc",
+    openapi_url=None if _is_production else "/openapi.json",
 )
 
 @app.exception_handler(RequestValidationError)
@@ -78,13 +94,12 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         content={"detail": exc.errors(), "body_received": response_body},
     )
 
-app.add_middleware(AllowAllWebSocketOriginsMiddleware)
 app.add_middleware(ActivityTrackingMiddleware)
 
 from urllib.parse import urlparse
 
 def get_cors_origins() -> list[str]:
-    is_prod = os.getenv("ENVIRONMENT", "").lower() == "production"
+    is_prod = os.getenv("ENVIRONMENT", "").strip().lower() in {"production", "prod"}
     raw_cors = os.getenv("CORS_ALLOWED_ORIGINS", "").strip()
     if raw_cors.startswith("="):
         raw_cors = raw_cors.lstrip("=").strip()
@@ -146,8 +161,14 @@ def get_cors_origins() -> list[str]:
 
 cors_origins = get_cors_origins()
 raw_cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "").strip().lstrip("=").strip()
-is_production = os.getenv("ENVIRONMENT", "").lower() == "production"
+is_production = os.getenv("ENVIRONMENT", "").strip().lower() in {"production", "prod"}
 cors_regex = r".*" if (not is_production and raw_cors_env == "*") else None
+
+app.add_middleware(
+    WebSocketOriginValidationMiddleware,
+    allowed_origins=cors_origins,
+    allow_regex=cors_regex,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -170,13 +191,9 @@ app.state.copilot_sessions = {}
 app.include_router(interviews_router, tags=["Interviews"])
 
 # Root alias routes for direct media downloads (/interviews/{session_id}/recording and /interviews/{session_id}/resume)
-@app.get("/interviews/{session_id}/recording", tags=["Interviews"])
-def get_recording_root_alias(session_id: str):
-    return get_recording(session_id)
-
-@app.get("/interviews/{session_id}/resume", tags=["Interviews"])
-def get_resume_root_alias(session_id: str):
-    return get_resume(session_id)
+# Registered via add_api_route so they inherit all FastAPI auth/authz dependencies from get_recording / get_resume.
+app.add_api_route("/interviews/{session_id}/recording", get_recording, methods=["GET"], tags=["Interviews"])
+app.add_api_route("/interviews/{session_id}/resume", get_resume, methods=["GET"], tags=["Interviews"])
 
 # 2. Copilot Service Routers (e.g., /api/copilot/start, /api/copilot/{id}/join-meeting...)
 app.include_router(copilot_router, prefix="/api/copilot", tags=["Copilot"])

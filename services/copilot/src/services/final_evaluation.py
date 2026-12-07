@@ -7,6 +7,7 @@ from openai import AsyncOpenAI
 from loguru import logger
 from services.copilot.src.core.config import Settings
 from services.copilot.src.services.usage_service import usage_service
+from services.auth.src.prompt_safety import harden_system_prompt, wrap_untrusted_data
 
 
 def clean_json_loads(text: str) -> dict:
@@ -156,10 +157,13 @@ class FinalEvaluationService:
             qid = str(qa.get("pair_id") or qa.get("qa_id") or f"QA_{idx + 1}")
             qa_lookup[qid] = qa
 
-        # Compose dedicated system & user prompt
-        custom_section = f"\nCustom Interviewer Directives:\n{custom_prompt}\n" if custom_prompt else ""
+        # Compose dedicated system & user prompt with strict untrusted data boundaries
+        custom_section = (
+            f"\n{wrap_untrusted_data('custom_interviewer_directives', custom_prompt)}\n"
+            if custom_prompt else ""
+        )
 
-        system_prompt = (
+        system_prompt = harden_system_prompt(
             "You are an authoritative Senior Technical Evaluation Architect. "
             "Your task is to synthesize a complete candidate technical interview and generate a "
             "fair, rigorous, and evidence-grounded final evaluation dossier.\n\n"
@@ -202,13 +206,13 @@ class FinalEvaluationService:
         )
 
         user_prompt = f"""Target Job Description:
-{jd.strip() if jd and jd.strip() else "None provided"}
+{wrap_untrusted_data("job_description", jd.strip() if jd and jd.strip() else "None provided")}
 
 Candidate Resume:
-{resume.strip() if resume and resume.strip() else "None provided"}
+{wrap_untrusted_data("candidate_resume", resume.strip() if resume and resume.strip() else "None provided")}
 {custom_section}
 Interview Evidence (Full Transcript & Confirmed Q&A):
-{evidence_text}
+{wrap_untrusted_data("interview_evidence", evidence_text)}
 
 Output a single JSON object with EXACTLY this top-level schema:
 {{
