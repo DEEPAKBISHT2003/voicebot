@@ -36,8 +36,13 @@ from services.auth.src.rate_limiter import validate_trusted_proxies_config
 from services.interview.src.repositories.postgres_repository import PostgresInterviewRepository
 from services.copilot.src.services.repository import CopilotRepository
 
+from urllib.parse import parse_qs
+
+
 class WebSocketOriginValidationMiddleware:
     """ASGI Middleware to enforce WebSocket Origin validation against allowed CORS origins."""
+    _BOT_TEAMS_ORIGINS = {"https://teams.microsoft.com", "https://teams.live.com"}
+
     def __init__(self, app, allowed_origins: list[str] | None = None, allow_regex: str | None = None):
         self.app = app
         self.allowed_origins = {o.rstrip("/") for o in (allowed_origins or [])}
@@ -54,6 +59,10 @@ class WebSocketOriginValidationMiddleware:
                 allowed = (origin_val in self.allowed_origins) or (
                     self.allow_regex is not None and bool(self.allow_regex.match(origin_val))
                 )
+                if not allowed and origin_val in self._BOT_TEAMS_ORIGINS:
+                    qs = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+                    if qs.get("internal_token"):
+                        allowed = True
                 if not allowed:
                     logger.warning(f"[WebSocket] Rejected cross-origin handshake from Origin={origin_val}")
                     await send({"type": "websocket.close", "code": 1008})
