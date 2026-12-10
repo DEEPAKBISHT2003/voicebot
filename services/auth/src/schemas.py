@@ -84,6 +84,21 @@ class UserActivityItem(BaseModel):
     last_activity_at: Optional[str] = None
     active_session_count: int
     created_at: Optional[str] = None
+    active_live_session_id: Optional[str] = None
+    active_live_session_candidate: Optional[str] = None
+
+
+class UserPromoteResponse(BaseModel):
+    message: str
+    user: UserResponse
+    revoked_sessions_count: int = 0
+
+
+class AdminDisconnectResponse(BaseModel):
+    status: str
+    session_id: str
+    message: str
+    disconnected_by: str
 
 
 class ActivitySummary(BaseModel):

@@ -13,6 +13,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { isAdminRole, isSuperAdminRole } from '../utils/roles';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -49,7 +50,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     { name: 'User Control', href: '/user-control', icon: Users },
   ];
 
-  const navigation = user?.role === 'ADMIN' ? [...baseNavigation, ...adminNavigation] : baseNavigation;
+  const navigation = isAdminRole(user?.role) ? [...baseNavigation, ...adminNavigation] : baseNavigation;
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-white flex">
@@ -125,7 +126,11 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                     </p>
                     <span
                       className={`inline-block text-[10px] font-bold px-1.5 py-0.2 rounded tracking-wide uppercase ${
-                        user.role === 'ADMIN' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'
+                        isSuperAdminRole(user.role)
+                          ? 'bg-amber-100 text-amber-800'
+                          : user.role === 'ADMIN'
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : 'bg-slate-100 text-slate-600'
                       }`}
                     >
                       {user.role}
@@ -186,7 +191,9 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
               </span>
               <span
                 className={`font-bold px-2 py-0.5 rounded uppercase text-[10px] ${
-                  user.role === 'ADMIN'
+                  isSuperAdminRole(user.role)
+                    ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                    : user.role === 'ADMIN'
                     ? 'bg-indigo-50 text-indigo-600 border border-indigo-200'
                     : 'bg-slate-100 text-slate-600'
                 }`}

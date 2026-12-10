@@ -28,7 +28,7 @@ from services.auth.src.api.users import router as users_router
 from services.auth.src.api.admin_activity import router as admin_activity_router
 from services.interview.src.api.analytics import router as analytics_router
 from services.auth.src.middleware import ActivityTrackingMiddleware
-from services.auth.src.seed import seed_admin_user
+from services.auth.src.seed import seed_admin_user, seed_superadmin_user
 from services.auth.src.security import validate_jwt_secret_configured
 from services.auth.src.microsoft import validate_microsoft_sso_config
 from services.auth.src.rate_limiter import validate_trusted_proxies_config
@@ -398,6 +398,26 @@ async def startup_auth_and_schema():
             await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_ip_user_status ON interview_participants (user_id, status);")
             await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_ip_session_status ON interview_participants (session_id, status);")
 
+            await conn.execute_query("""
+                CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                    id CHAR(36) PRIMARY KEY,
+                    actor_user_id CHAR(36),
+                    actor_email VARCHAR(255),
+                    actor_role VARCHAR(20) NOT NULL,
+                    operation VARCHAR(64) NOT NULL,
+                    target_type VARCHAR(32) NOT NULL,
+                    target_id VARCHAR(128) NOT NULL,
+                    target_email VARCHAR(255),
+                    outcome VARCHAR(20) NOT NULL,
+                    reason TEXT,
+                    details JSON,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_aal_actor_user_id ON admin_audit_logs (actor_user_id);")
+            await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_aal_operation ON admin_audit_logs (operation);")
+            await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_aal_target_id ON admin_audit_logs (target_id);")
+
             # Ensure technical_coding_submissions columns in SQLite
             _, sub_rows = await conn.execute_query("PRAGMA table_info(technical_coding_submissions);")
             if sub_rows:
@@ -518,14 +538,35 @@ async def startup_auth_and_schema():
                 await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_ip_user_status ON interview_participants (user_id, status);")
                 await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_ip_session_status ON interview_participants (session_id, status);")
 
+                await conn.execute_query("""
+                    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                        id UUID PRIMARY KEY,
+                        actor_user_id UUID,
+                        actor_email VARCHAR(255),
+                        actor_role VARCHAR(20) NOT NULL,
+                        operation VARCHAR(64) NOT NULL,
+                        target_type VARCHAR(32) NOT NULL,
+                        target_id VARCHAR(128) NOT NULL,
+                        target_email VARCHAR(255),
+                        outcome VARCHAR(20) NOT NULL,
+                        reason TEXT,
+                        details JSONB,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+                await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_aal_actor_user_id ON admin_audit_logs (actor_user_id);")
+                await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_aal_operation ON admin_audit_logs (operation);")
+                await conn.execute_query("CREATE INDEX IF NOT EXISTS idx_aal_target_id ON admin_audit_logs (target_id);")
+
         # Safely generate and verify all schemas/indexes (columns guaranteed to exist on pre-existing tables)
         await Tortoise.generate_schemas(safe=True)
-        logger.info("[DB] Verified and generated schemas (copilot_sessions, interview_sessions, users, user_sessions, user_external_identities present)")
+        logger.info("[DB] Verified and generated schemas (copilot_sessions, interview_sessions, users, user_sessions, user_external_identities, admin_audit_logs present)")
     except Exception as e:
         logger.warning(f"[DB] Schema migration check notice: {e}")
 
-    # 3. Seed initial administrator if none exists
+    # 3. Seed initial administrator and superadmin if none exist
     await seed_admin_user()
+    await seed_superadmin_user()
 
     # 4. Technical Coding startup recovery and sweeper initialization
     try:

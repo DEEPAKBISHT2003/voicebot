@@ -429,8 +429,8 @@ async def provision_or_resolve_microsoft_user(verified_claims: Dict[str, Any]) -
                 user.name = name
                 update_fields.append("name")
 
-            # Promote to ADMIN if configured in MICROSOFT_ADMIN_EMAILS
-            if is_admin and user.role != "ADMIN":
+            # Promote to ADMIN if configured in MICROSOFT_ADMIN_EMAILS (never downgrade SUPERADMIN)
+            if is_admin and user.role not in ("ADMIN", "SUPERADMIN"):
                 logger.info(f"[Auth-Microsoft] Promoting user {user.email} to ADMIN per MICROSOFT_ADMIN_EMAILS configuration.")
                 user.role = "ADMIN"
                 update_fields.append("role")

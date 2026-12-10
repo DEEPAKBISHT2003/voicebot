@@ -846,3 +846,64 @@ describe('InterviewsList Filter Synchronization with Summary Metrics', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('InterviewsList Shared Co-Interviewer Badge Layout', () => {
+  let queryClient: QueryClient;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: 0 },
+      },
+    });
+  });
+
+  const renderComponent = () =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <InterviewsList />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+  it('renders Shared Co-Interviewer badge inside its own Status cell without overlapping View/Results actions', async () => {
+    const sharedSession: InterviewSession = {
+      ...createMockSession('shared-sess-1', 'Shared Candidate'),
+      is_shared: true,
+      access_role: 'CO_INTERVIEWER',
+      is_ongoing: false,
+    };
+
+    vi.mocked(interviewApi.listInterviews).mockResolvedValue({
+      items: [sharedSession],
+      page: 1,
+      limit: 20,
+      total: 1,
+      total_pages: 1,
+    });
+
+    renderComponent();
+
+    expect(await screen.findByText('Shared Candidate')).toBeInTheDocument();
+
+    const sharedBadge = screen.getByTitle('Shared • Co-Interviewer');
+    expect(sharedBadge).toBeInTheDocument();
+    expect(sharedBadge).toHaveTextContent('Shared');
+    expect(sharedBadge).toHaveTextContent('Co-Interviewer');
+    expect(sharedBadge).toHaveClass('max-w-full', 'overflow-hidden', 'whitespace-nowrap');
+
+    const statusCell = sharedBadge.closest('td');
+    expect(statusCell).toHaveClass('overflow-hidden');
+
+    const viewBtn = screen.getByRole('button', { name: /view/i });
+    const resultsBtn = screen.getByRole('button', { name: /results/i });
+    expect(viewBtn).toBeInTheDocument();
+    expect(resultsBtn).toBeInTheDocument();
+
+    const actionsCell = viewBtn.closest('td');
+    expect(actionsCell).not.toBe(statusCell);
+    expect(actionsCell).toHaveClass('overflow-hidden');
+  });
+});

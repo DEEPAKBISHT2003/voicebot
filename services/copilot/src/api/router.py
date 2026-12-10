@@ -2,7 +2,7 @@ import datetime
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from loguru import logger
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 
 from services.copilot.src.api.deps import get_copilot_repo, get_copilot_sessions
 from services.copilot.src.services.repository import CopilotRepository
@@ -11,7 +11,7 @@ from services.copilot.src.engine.session import CopilotSessionEngine
 router = APIRouter(prefix="/api/copilot")
 
 class StartCopilotRequest(BaseModel):
-    jd: str
+    jd: Optional[str] = ""
     resume: str
     custom_prompt: str = ""
 
@@ -22,14 +22,15 @@ async def start_copilot(
     active_sessions: Dict[str, Any] = Depends(get_copilot_sessions)
 ):
     try:
+        jd_text = req.jd or ""
         session_id = await repo.create_session(
-            jd=req.jd,
+            jd=jd_text,
             resume=req.resume,
             custom_prompt=req.custom_prompt
         )
         
         # Track session in active memory
-        engine = CopilotSessionEngine(session_id, repo, [], jd=req.jd, resume=req.resume, custom_prompt=req.custom_prompt)
+        engine = CopilotSessionEngine(session_id, repo, [], jd=jd_text, resume=req.resume, custom_prompt=req.custom_prompt)
         
         # Phase 1: Pre-compile profile in background during initialization
         asyncio.create_task(engine.precompile())
@@ -39,7 +40,7 @@ async def start_copilot(
             "status": "Connecting to audio stream...",
             "transcript": engine.get_transcript(),
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "jd": req.jd,
+            "jd": jd_text,
             "resume": req.resume,
             "custom_prompt": req.custom_prompt,
             "is_active": True,

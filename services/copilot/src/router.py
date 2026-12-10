@@ -97,7 +97,7 @@ from services.copilot.src.technical_coding.schemas import (
 )
 
 class StartCopilotRequest(BaseModel):
-    jd: str
+    jd: Optional[str] = ""
     resume: str
     custom_prompt: str = ""
     session_id: str = ""  # Optional: use existing interview session_id
@@ -142,6 +142,8 @@ async def start_copilot(
                     session_id=safe_req_sid,
                 )
 
+        jd_text = req.jd or ""
+
         # Determine technical coding configuration
         is_tech_enabled = False
         if req.technical_coding_enabled is not None:
@@ -149,10 +151,10 @@ async def start_copilot(
         elif req.technical_coding is not None:
             is_tech_enabled = bool(req.technical_coding.enabled)
 
-        tech_config = await TechnicalSessionService.build_jd_derived_config_async(req.jd) if is_tech_enabled else None
+        tech_config = await TechnicalSessionService.build_jd_derived_config_async(jd_text) if is_tech_enabled else None
 
         session_id = await repo.create_session(
-            jd=req.jd,
+            jd=jd_text,
             resume=req.resume,
             custom_prompt=req.custom_prompt,
             session_id=req.session_id or None,
@@ -165,7 +167,7 @@ async def start_copilot(
         )
         
         # Track session in active memory
-        engine = CopilotSessionEngine(session_id, repo, [], jd=req.jd, resume=req.resume, custom_prompt=req.custom_prompt)
+        engine = CopilotSessionEngine(session_id, repo, [], jd=jd_text, resume=req.resume, custom_prompt=req.custom_prompt)
         
         # Phase 1: Pre-compile profile in background during initialization
         asyncio.create_task(engine.precompile())
@@ -184,7 +186,7 @@ async def start_copilot(
             "organizer": current_user.email if current_user else None,
             "interviewer": req.interviewer or None,
             "candidate_name": req.candidate_name or None,
-            "jd": req.jd,
+            "jd": jd_text,
             "resume": req.resume,
             "custom_prompt": req.custom_prompt,
             "is_active": True,
@@ -679,6 +681,130 @@ async def service_off_copilot(
         repo=repo,
         reason="user_service_off"
     )
+
+
+@router.post("/{session_id}/admin-disconnect")
+async def admin_disconnect_copilot(
+    session_id: str,
+    active_sessions: Dict[str, Any] = Depends(get_copilot_sessions),
+    repo: CopilotRepository = Depends(get_copilot_repo),
+    current_user=Depends(get_current_user),
+):
+    """
+    SUPERADMIN-only administrative live interview disconnect endpoint:
+    - Enforces LIVE_INTERVIEW_ADMIN_DISCONNECT via centralized session_auth.
+    - Validates session existence and active state (returns 404 if missing, 409 if already ended).
+    - Reuses execute_service_off_teardown for full Teams bot termination, WS cleanup, and report finalization.
+    - Records audit log entry for success and failure outcomes.
+    """
+    from services.auth.src.audit import record_admin_audit_event
+    from services.copilot.src.auth.session_auth import AdminPermission, authorize_admin_action
+
+    try:
+        authorize_admin_action(current_user, AdminPermission.LIVE_INTERVIEW_ADMIN_DISCONNECT)
+    except HTTPException as exc:
+        await record_admin_audit_event(
+            actor=current_user,
+            operation=AdminPermission.LIVE_INTERVIEW_ADMIN_DISCONNECT.value,
+            target_type="SESSION",
+            target_id=session_id,
+            outcome="FAILURE",
+            reason=str(exc.detail),
+        )
+        raise
+
+    try:
+        safe_sid = validate_strict_uuid(session_id)
+    except HTTPException as exc:
+        await record_admin_audit_event(
+            actor=current_user,
+            operation=AdminPermission.LIVE_INTERVIEW_ADMIN_DISCONNECT.value,
+            target_type="SESSION",
+            target_id=session_id,
+            outcome="FAILURE",
+            reason="Invalid session ID format",
+        )
+        raise exc
+
+    sess_rec = await resolve_session_record(safe_sid, active_sessions=active_sessions, repo=repo)
+    if not sess_rec:
+        await record_admin_audit_event(
+            actor=current_user,
+            operation=AdminPermission.LIVE_INTERVIEW_ADMIN_DISCONNECT.value,
+            target_type="SESSION",
+            target_id=safe_sid,
+            outcome="FAILURE",
+            reason="Session not found",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview session not found.",
+        )
+
+    mem_sess = active_sessions.get(safe_sid) if isinstance(active_sessions, dict) else None
+    is_already_ended = False
+    if isinstance(mem_sess, dict):
+        if mem_sess.get("service_off") or mem_sess.get("session_state") in (
+            "DISCONNECT_REQUESTED",
+            "FINALIZING",
+            "GENERATING_REPORT",
+            "REPORT_READY",
+            "SERVICE_DISCONNECTED",
+        ):
+            is_already_ended = True
+    else:
+        # Not in active memory; check if DB record already ended
+        try:
+            from services.copilot.src.models.copilot import CopilotSessionModel
+            db_cs = await CopilotSessionModel.get_or_none(session_id=safe_sid)
+            if db_cs and db_cs.meeting_ended_at is not None:
+                is_already_ended = True
+        except Exception:
+            pass
+
+    if is_already_ended:
+        await record_admin_audit_event(
+            actor=current_user,
+            operation=AdminPermission.LIVE_INTERVIEW_ADMIN_DISCONNECT.value,
+            target_type="SESSION",
+            target_id=safe_sid,
+            outcome="FAILURE",
+            reason="Session is already disconnected or completed",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Interview session is already disconnected or completed.",
+        )
+
+    logger.info(
+        f"[CopilotServiceOff] SUPERADMIN {getattr(current_user, 'email', current_user.id)} "
+        f"initiating administrative disconnect for session {safe_sid}"
+    )
+    result = await execute_service_off_teardown(
+        session_id=safe_sid,
+        active_sessions=active_sessions,
+        repo=repo,
+        reason=f"superadmin_disconnect:{current_user.id}",
+    )
+
+    await record_admin_audit_event(
+        actor=current_user,
+        operation=AdminPermission.LIVE_INTERVIEW_ADMIN_DISCONNECT.value,
+        target_type="SESSION",
+        target_id=safe_sid,
+        outcome="SUCCESS",
+        details={
+            "organizer_email": sess_rec.get("organizer_email"),
+            "candidate_name": sess_rec.get("candidate_name"),
+        },
+    )
+
+    return {
+        "status": result.get("status", "Service Disconnected"),
+        "session_id": safe_sid,
+        "message": "Live interview disconnected by SUPERADMIN.",
+        "disconnected_by": getattr(current_user, "email", str(current_user.id)),
+    }
 
 # ==============================================================================
 # PHASE D: USAGE & CREDIT DASHBOARD ENDPOINTS

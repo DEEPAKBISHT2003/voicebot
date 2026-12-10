@@ -14,6 +14,8 @@ from typing import Any, Dict, Optional, Set
 from fastapi import HTTPException, status
 from loguru import logger
 
+from services.auth.src.roles import UserRole, is_admin_role, is_superadmin_role, normalize_role
+
 
 class SessionPermission(str, Enum):
     VIEW_INTERVIEW = "view_interview"
@@ -27,9 +29,17 @@ class SessionPermission(str, Enum):
 
 
 class SessionRole(str, Enum):
+    SUPERADMIN = "SUPERADMIN"
     ADMIN = "ADMIN"
     OWNER = "OWNER"
     CO_INTERVIEWER = "CO_INTERVIEWER"
+
+
+class AdminPermission(str, Enum):
+    USER_ACCOUNT_DELETE = "USER_ACCOUNT_DELETE"
+    ADMIN_ACCOUNT_DELETE = "ADMIN_ACCOUNT_DELETE"
+    USER_ROLE_PROMOTE = "USER_ROLE_PROMOTE"
+    LIVE_INTERVIEW_ADMIN_DISCONNECT = "LIVE_INTERVIEW_ADMIN_DISCONNECT"
 
 
 ALL_PERMISSIONS: Set[SessionPermission] = set(SessionPermission)
@@ -45,6 +55,7 @@ CO_INTERVIEWER_PERMISSIONS: Set[SessionPermission] = {
 ADMIN_OBSERVER_PERMISSIONS: Set[SessionPermission] = set(CO_INTERVIEWER_PERMISSIONS)
 
 ROLE_PERMISSIONS: Dict[str, Set[SessionPermission]] = {
+    SessionRole.SUPERADMIN.value: ADMIN_OBSERVER_PERMISSIONS,
     SessionRole.ADMIN.value: ADMIN_OBSERVER_PERMISSIONS,
     SessionRole.OWNER.value: ALL_PERMISSIONS,
     SessionRole.CO_INTERVIEWER.value: CO_INTERVIEWER_PERMISSIONS,
@@ -181,9 +192,9 @@ async def authorize_session_access(
 
     sid = str(session_id or _extract_attr(session, "session_id", ""))
     session_dict = _normalize_session_dict(sid, session)
-    user_role = str(getattr(user, "role", "") or "").strip().upper()
+    user_role = normalize_role(getattr(user, "role", ""))
     user_id = getattr(user, "id", None)
-    is_global_admin = user_role == SessionRole.ADMIN.value
+    is_global_admin = is_admin_role(user_role)
 
     # 1. Legacy ownership compatibility (session.user_id / session.organizer_email)
     # Checked before global ADMIN fallback so an ADMIN who owns an interview retains OWNER privileges.
@@ -260,4 +271,113 @@ async def authorize_session_access(
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="You do not have permission to access this session.",
+    )
+
+
+def authorize_admin_action(
+    actor: Any,
+    permission: AdminPermission,
+    target_user: Any = None,
+) -> None:
+    """
+    Centralized RBAC authorization for privileged administrative operations:
+      - USER_ACCOUNT_DELETE: SUPERADMIN or ADMIN (target must be USER; self-delete forbidden)
+      - ADMIN_ACCOUNT_DELETE: SUPERADMIN only (target must be ADMIN; self-delete forbidden)
+      - USER_ROLE_PROMOTE: SUPERADMIN only (target must be USER; self-promote forbidden)
+      - LIVE_INTERVIEW_ADMIN_DISCONNECT: SUPERADMIN only
+
+    SUPERADMIN accounts can never be deleted, even by another SUPERADMIN.
+    """
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    actor_role = normalize_role(getattr(actor, "role", ""))
+    actor_id = str(getattr(actor, "id", "") or "").strip()
+
+    if permission in (AdminPermission.USER_ACCOUNT_DELETE, AdminPermission.ADMIN_ACCOUNT_DELETE):
+        if not is_admin_role(actor_role):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrative privileges required to delete accounts.",
+            )
+
+        if target_user is not None:
+            target_id = str(getattr(target_user, "id", "") or "").strip()
+            target_role = normalize_role(getattr(target_user, "role", ""))
+
+            if actor_id and target_id and actor_id == target_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Users cannot delete their own account.",
+                )
+
+            if target_role == UserRole.SUPERADMIN.value:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="SUPERADMIN accounts are protected and cannot be deleted.",
+                )
+
+            if target_role == UserRole.ADMIN.value and not is_superadmin_role(actor_role):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only SUPERADMIN can delete ADMIN accounts.",
+                )
+
+            if permission == AdminPermission.ADMIN_ACCOUNT_DELETE and not is_superadmin_role(actor_role):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only SUPERADMIN can delete ADMIN accounts.",
+                )
+        return
+
+    if permission == AdminPermission.USER_ROLE_PROMOTE:
+        if not is_superadmin_role(actor_role):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only SUPERADMIN can promote users to ADMIN.",
+            )
+
+        if target_user is not None:
+            target_id = str(getattr(target_user, "id", "") or "").strip()
+            target_role = normalize_role(getattr(target_user, "role", ""))
+
+            if actor_id and target_id and actor_id == target_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Users cannot modify their own role.",
+                )
+
+            if target_role == UserRole.ADMIN.value:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Target user already has the ADMIN role.",
+                )
+
+            if target_role == UserRole.SUPERADMIN.value:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Cannot modify the role of a SUPERADMIN account.",
+                )
+
+            if target_role != UserRole.USER.value:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only USER accounts can be promoted to ADMIN.",
+                )
+        return
+
+    if permission == AdminPermission.LIVE_INTERVIEW_ADMIN_DISCONNECT:
+        if not is_superadmin_role(actor_role):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only SUPERADMIN can perform administrative live interview disconnection.",
+            )
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Insufficient permissions.",
     )

@@ -28,7 +28,7 @@ export interface InterviewActivityAnalyticsProps {
 
 export const InterviewActivityAnalytics: React.FC<InterviewActivityAnalyticsProps> = ({ onFilterChange }) => {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
+  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN';
 
   // Preset & Range State
   const [selectedPreset, setSelectedPreset] = useState<AnalyticsDatePreset>('all_time');
@@ -237,7 +237,7 @@ export const InterviewActivityAnalytics: React.FC<InterviewActivityAnalyticsProp
                     .filter((u) => u.id !== user?.id)
                     .map((u) => {
                       const label = u.name ? `${u.name} (${u.email})` : u.email;
-                      const roleTag = u.role === 'ADMIN' ? ' [Admin]' : '';
+                      const roleTag = u.role === 'SUPERADMIN' ? ' [Superadmin]' : u.role === 'ADMIN' ? ' [Admin]' : '';
                       return (
                         <option key={u.id} value={u.id}>
                           {label}

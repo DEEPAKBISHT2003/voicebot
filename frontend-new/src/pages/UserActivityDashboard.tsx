@@ -1,15 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Users, ChevronLeft, ChevronRight, AlertCircle, RefreshCw } from 'lucide-react';
-import { fetchUserActivity } from '../api/activity';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Users, ChevronLeft, ChevronRight, AlertCircle, RefreshCw, CheckCircle2 } from 'lucide-react';
+import {
+  fetchUserActivity,
+  deleteUserAccount,
+  promoteUserToAdmin,
+  adminDisconnectLiveInterview,
+} from '../api/activity';
 import type { UserActivityItem } from '../api/activity';
 import { UserActivitySummary } from '../components/user-activity/UserActivitySummary';
 import { UserActivityFilters } from '../components/user-activity/UserActivityFilters';
 import { UserActivityTable } from '../components/user-activity/UserActivityTable';
 import { UserActivityModal } from '../components/user-activity/UserActivityModal';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Button } from '../components/Button';
+import { useAuth } from '../context/AuthContext';
 
 export const UserActivityDashboard: React.FC = () => {
+  const { user: currentUser } = useAuth();
+  const queryClient = useQueryClient();
   const [currentPage, setCurrentPage] = useState<number>(1);
   const pageSize = 15;
   const [search, setSearch] = useState<string>('');
@@ -19,6 +28,15 @@ export const UserActivityDashboard: React.FC = () => {
   const [sortBy, setSortBy] = useState<string>('last_activity');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [selectedUser, setSelectedUser] = useState<UserActivityItem | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    type: 'delete' | 'promote' | 'disconnect';
+    target: UserActivityItem;
+  } | null>(null);
+  const [isActionPending, setIsActionPending] = useState<boolean>(false);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Debounce search input by 300ms
   useEffect(() => {
@@ -85,6 +103,46 @@ export const UserActivityDashboard: React.FC = () => {
   const totalPages = pagination?.total_pages || 1;
   const totalItems = pagination?.total_items || 0;
 
+  const handleConfirmAction = async () => {
+    if (!pendingAction || isActionPending) return;
+    setIsActionPending(true);
+    setActionFeedback(null);
+    const { type, target } = pendingAction;
+
+    try {
+      if (type === 'delete') {
+        await deleteUserAccount(target.user_id);
+        setActionFeedback({
+          type: 'success',
+          message: `Account ${target.email} was deleted successfully.`,
+        });
+      } else if (type === 'promote') {
+        const res = await promoteUserToAdmin(target.user_id);
+        setActionFeedback({
+          type: 'success',
+          message: res.message || `Promoted ${target.email} to ADMIN.`,
+        });
+      } else if (type === 'disconnect' && target.active_live_session_id) {
+        await adminDisconnectLiveInterview(target.active_live_session_id);
+        setActionFeedback({
+          type: 'success',
+          message: `Disconnected live interview session for ${target.email}.`,
+        });
+      }
+      setPendingAction(null);
+      await queryClient.invalidateQueries({ queryKey: ['admin-user-activity'] });
+    } catch (err: any) {
+      const detail =
+        err?.response?.data?.detail ||
+        err?.message ||
+        'Administrative action failed. Please try again.';
+      setActionFeedback({ type: 'error', message: String(detail) });
+      setPendingAction(null);
+    } finally {
+      setIsActionPending(false);
+    }
+  };
+
   return (
     <div className="h-full flex flex-col overflow-y-auto">
       <div className="max-w-6xl mx-auto w-full p-6 space-y-6">
@@ -122,6 +180,32 @@ export const UserActivityDashboard: React.FC = () => {
           </div>
         </div>
 
+        {/* Action Feedback Banner */}
+        {actionFeedback && (
+          <div
+            className={`p-3.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+              actionFeedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {actionFeedback.type === 'success' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              )}
+              <span>{actionFeedback.message}</span>
+            </div>
+            <button
+              onClick={() => setActionFeedback(null)}
+              className="text-[11px] font-medium underline hover:no-underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Error Notification */}
         {error && (
           <div className="p-4 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
@@ -154,6 +238,12 @@ export const UserActivityDashboard: React.FC = () => {
             sortBy={sortBy}
             sortOrder={sortOrder}
             onSortChange={handleSortChange}
+            currentUserRole={currentUser?.role}
+            currentUserId={currentUser?.id}
+            pendingUserId={isActionPending ? pendingAction?.target.user_id : null}
+            onPromoteUser={(target) => setPendingAction({ type: 'promote', target })}
+            onDeleteUser={(target) => setPendingAction({ type: 'delete', target })}
+            onDisconnectLive={(target) => setPendingAction({ type: 'disconnect', target })}
           />
 
           {/* Pagination Controls */}
@@ -207,6 +297,38 @@ export const UserActivityDashboard: React.FC = () => {
           user={selectedUser}
           isOpen={Boolean(selectedUser)}
           onClose={() => setSelectedUser(null)}
+        />
+
+        {/* Confirmation Dialog for Delete / Promote / Disconnect */}
+        <ConfirmDialog
+          isOpen={Boolean(pendingAction)}
+          onCancel={() => !isActionPending && setPendingAction(null)}
+          onConfirm={handleConfirmAction}
+          isLoading={isActionPending}
+          variant={pendingAction?.type === 'promote' ? 'primary' : 'danger'}
+          title={
+            pendingAction?.type === 'delete'
+              ? `Delete ${pendingAction.target.role} Account?`
+              : pendingAction?.type === 'promote'
+              ? 'Promote User to Admin?'
+              : 'Disconnect Live Interview?'
+          }
+          message={
+            pendingAction?.type === 'delete'
+              ? `Are you sure you want to permanently delete ${pendingAction.target.name} (${pendingAction.target.email})? Historical interview reports will be preserved, but their login access and active sessions will be removed.`
+              : pendingAction?.type === 'promote'
+              ? `Promote ${pendingAction.target.name} (${pendingAction.target.email}) from USER to ADMIN? Their active sessions will be revoked so they sign in with updated privileges.`
+              : pendingAction
+              ? `Disconnect the active live interview${pendingAction.target.active_live_session_candidate ? ` for candidate "${pendingAction.target.active_live_session_candidate}"` : ''} owned by ${pendingAction.target.email}? This will terminate the Teams observer bot and finalize the session.`
+              : ''
+          }
+          confirmLabel={
+            pendingAction?.type === 'delete'
+              ? 'Delete Account'
+              : pendingAction?.type === 'promote'
+              ? 'Promote to Admin'
+              : 'Disconnect Interview'
+          }
         />
       </div>
     </div>

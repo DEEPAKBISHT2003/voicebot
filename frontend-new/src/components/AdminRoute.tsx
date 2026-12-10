@@ -1,6 +1,7 @@
 import React from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { isAdminRole } from '../utils/roles';
 
 export const AdminRoute: React.FC = () => {
   const { user, isLoading } = useAuth();
@@ -14,7 +15,7 @@ export const AdminRoute: React.FC = () => {
     );
   }
 
-  if (user?.role !== 'ADMIN') {
+  if (!isAdminRole(user?.role)) {
     return <Navigate to="/" replace />;
   }
 

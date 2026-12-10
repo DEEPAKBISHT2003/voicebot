@@ -4,6 +4,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from loguru import logger
 
 from services.auth.src.models.user import UserModel, UserSessionModel
+from services.auth.src.roles import is_admin_role, is_superadmin_role
 from services.auth.src.security import decode_access_token
 
 # HTTPBearer extracts token from `Authorization: Bearer <token>`
@@ -86,12 +87,27 @@ async def require_admin(
     current_user: UserModel = Depends(get_current_user)
 ) -> UserModel:
     """
-    Verifies that the authenticated user possesses the ADMIN role.
-    Raises 403 Forbidden for non-admin users.
+    Verifies that the authenticated user possesses ADMIN or SUPERADMIN privileges.
+    Raises 403 Forbidden for standard USER accounts.
     """
-    if current_user.role != "ADMIN":
+    if not is_admin_role(current_user.role):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrative privileges required. Access denied.",
+        )
+    return current_user
+
+
+async def require_superadmin(
+    current_user: UserModel = Depends(get_current_user)
+) -> UserModel:
+    """
+    Verifies that the authenticated user possesses the SUPERADMIN role.
+    Raises 403 Forbidden for ADMIN and USER accounts.
+    """
+    if not is_superadmin_role(current_user.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="SUPERADMIN privileges required. Access denied.",
         )
     return current_user

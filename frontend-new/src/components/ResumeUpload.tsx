@@ -8,11 +8,12 @@ export interface ResumeUploadProps {
   disabled?: boolean;
   label?: string;
   helperText?: string;
+  parsingText?: string;
   required?: boolean;
 }
 
 /**
- * Reusable Resume Upload dropzone component with parse-state indicator and file metadata display.
+ * Reusable Document Upload dropzone component with parse-state indicator and file metadata display.
  */
 export const ResumeUpload: React.FC<ResumeUploadProps> = ({
   uploadedFile,
@@ -21,6 +22,7 @@ export const ResumeUpload: React.FC<ResumeUploadProps> = ({
   disabled = false,
   label = 'Resume File',
   helperText = 'Supports PDF, DOCX, TXT up to 10MB',
+  parsingText = 'Parsing resume file...',
   required = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -74,7 +76,7 @@ export const ResumeUpload: React.FC<ResumeUploadProps> = ({
         {isParsing ? (
           <div className="text-center">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2" />
-            <p className="text-sm text-primary font-medium">Parsing resume file...</p>
+            <p className="text-sm text-primary font-medium">{parsingText}</p>
           </div>
         ) : (
           <>
