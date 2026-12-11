@@ -17,6 +17,7 @@ import type {
   TechnicalCodingReportResponse,
   TechnicalCodingReportSubmissionHistoryItem,
 } from '../../types/copilot-report';
+import { formatTime } from '../../utils/dateTime';
 
 export interface TechnicalCodingReportSectionProps {
   technicalCoding?: TechnicalCodingReportResponse | null;
@@ -381,11 +382,7 @@ const QuestionAssessmentBlock: React.FC<QuestionAssessmentBlockProps> = ({
                       {hasValidDate && (
                         <span className="text-[11px] text-muted-gray flex items-center gap-1">
                           <Clock className="h-3 w-3" />
-                          {new Date(sub.submitted_at!).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                            second: '2-digit',
-                          })}
+                          {formatTime(sub.submitted_at!, undefined, '', true)}
                         </span>
                       )}
                     </div>

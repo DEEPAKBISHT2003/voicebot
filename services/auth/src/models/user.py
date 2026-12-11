@@ -6,6 +6,7 @@ class UserModel(models.Model):
     User entity for Authentication and Role-Based Access Control (RBAC).
     
     Roles:
+      - 'SUPERADMIN'
       - 'ADMIN'
       - 'USER'
     """
@@ -84,4 +85,32 @@ class UserExternalIdentityModel(models.Model):
 
 UserSession = UserSessionModel
 UserExternalIdentity = UserExternalIdentityModel
+
+
+class AdminAuditLogModel(models.Model):
+    """
+    Immutable audit log for privileged administrative operations:
+    - USER_ACCOUNT_DELETE
+    - ADMIN_ACCOUNT_DELETE
+    - USER_ROLE_PROMOTE
+    - LIVE_INTERVIEW_ADMIN_DISCONNECT
+    """
+    id = fields.UUIDField(pk=True, default=uuid.uuid4)
+    actor_user_id = fields.UUIDField(null=True, index=True)
+    actor_email = fields.CharField(max_length=255, null=True)
+    actor_role = fields.CharField(max_length=20)
+    operation = fields.CharField(max_length=64, index=True)
+    target_type = fields.CharField(max_length=32)  # "USER" | "SESSION"
+    target_id = fields.CharField(max_length=128, index=True)
+    target_email = fields.CharField(max_length=255, null=True)
+    outcome = fields.CharField(max_length=20)  # "SUCCESS" | "FAILURE"
+    reason = fields.TextField(null=True)
+    details = fields.JSONField(null=True)
+    created_at = fields.DatetimeField(auto_now_add=True, index=True)
+
+    class Meta:
+        table = "admin_audit_logs"
+
+    def __str__(self):
+        return f"AdminAuditLog(op={self.operation}, actor={self.actor_user_id}, target={self.target_id}, outcome={self.outcome})"
 

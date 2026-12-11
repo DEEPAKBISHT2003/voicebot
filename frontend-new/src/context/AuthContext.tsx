@@ -5,7 +5,7 @@ export interface User {
   id: string;
   email: string;
   name?: string;
-  role: 'ADMIN' | 'USER';
+  role: 'SUPERADMIN' | 'ADMIN' | 'USER';
 }
 
 interface AuthContextType {
@@ -13,7 +13,7 @@ interface AuthContextType {
   token: string | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (token: string, role: 'ADMIN' | 'USER', email: string, id: string, name?: string) => void;
+  login: (token: string, role: 'SUPERADMIN' | 'ADMIN' | 'USER', email: string, id: string, name?: string) => void;
   logout: (notice?: string) => Promise<void>;
 }
 
@@ -59,7 +59,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.removeEventListener('storage', handleStorageChange);
   }, [token]);
 
-  const login = (newToken: string, role: 'ADMIN' | 'USER', email: string, id: string, name?: string) => {
+  const login = (newToken: string, role: 'SUPERADMIN' | 'ADMIN' | 'USER', email: string, id: string, name?: string) => {
     localStorage.setItem('voicebot_token', newToken);
     setToken(newToken);
     setUser({ id, email, role, name });

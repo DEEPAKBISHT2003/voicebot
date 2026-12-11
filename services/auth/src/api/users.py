@@ -1,12 +1,17 @@
+import datetime
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Request, status
 from loguru import logger
 from tortoise.expressions import Q
+from tortoise.transactions import in_transaction
 
-from services.auth.src.models.user import UserModel
-from services.auth.src.schemas import UserResponse, UserCreateRequest, UserUpdateRequest
+from services.auth.src.audit import record_admin_audit_event
+from services.auth.src.models.user import UserModel, UserSessionModel, UserExternalIdentityModel
+from services.auth.src.roles import UserRole, is_admin_role, is_superadmin_role, normalize_role
+from services.auth.src.schemas import UserResponse, UserCreateRequest, UserUpdateRequest, UserPromoteResponse
 from services.auth.src.security import hash_password, validate_password_strength
-from services.auth.src.deps import get_current_user, require_admin
+from services.auth.src.deps import get_current_user, require_admin, require_superadmin
+from services.copilot.src.auth.session_auth import AdminPermission, authorize_admin_action
 
 router = APIRouter(prefix="/api/users", tags=["User Management"])
 
@@ -23,7 +28,7 @@ async def list_user_directory(
     or verified ownership of at least one session otherwise).
     Returns only active USER accounts with minimal safe fields (id, email, name).
     """
-    is_admin = (str(getattr(current_user, "role", "") or "").upper() == "ADMIN")
+    is_admin = is_admin_role(getattr(current_user, "role", ""))
     if not is_admin:
         if session_id:
             from services.copilot.src.auth import (
@@ -61,7 +66,7 @@ async def list_user_directory(
                     detail="Only interview owners or administrators can access the user directory.",
                 )
 
-    users = await UserModel.filter(is_active=True, role__in=["USER", "ADMIN"]).order_by("name", "email")
+    users = await UserModel.filter(is_active=True, role__in=["USER", "ADMIN", "SUPERADMIN"]).order_by("name", "email")
     return [
         {
             "id": str(u.id),
@@ -155,6 +160,8 @@ async def update_user(
     """
     Admin-only: Update user role, active status, or name.
     Guards:
+      - SUPERADMIN accounts cannot be modified or disabled by non-SUPERADMINs or demoted.
+      - Only SUPERADMIN can change roles (e.g. promote USER to ADMIN).
       - Prevents disabling the last active ADMIN.
       - Prevents changing role of the last active ADMIN to USER.
     """
@@ -165,8 +172,33 @@ async def update_user(
             detail=f"User with ID '{user_id}' not found.",
         )
 
+    target_role = normalize_role(target_user.role)
+    if target_role == UserRole.SUPERADMIN.value and not is_superadmin_role(current_admin.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only SUPERADMIN can modify a SUPERADMIN profile.",
+        )
+
+    if req.role is not None and normalize_role(req.role) != target_role:
+        if not is_superadmin_role(current_admin.role):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only SUPERADMIN can modify user roles.",
+            )
+        if target_role == UserRole.SUPERADMIN.value:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="SUPERADMIN role cannot be changed.",
+            )
+
+    if target_role == UserRole.SUPERADMIN.value and req.is_active is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="SUPERADMIN accounts cannot be disabled.",
+        )
+
     # Check if target is an active admin
-    is_target_active_admin = (target_user.role == "ADMIN" and target_user.is_active is True)
+    is_target_active_admin = (target_role == UserRole.ADMIN.value and target_user.is_active is True)
 
     if is_target_active_admin:
         active_admin_count = await UserModel.filter(role="ADMIN", is_active=True).count()
@@ -210,42 +242,216 @@ async def update_user(
     }
 
 
-@router.delete("/{user_id}")
-async def delete_user(
+@router.post("/{user_id}/promote", response_model=UserPromoteResponse)
+async def promote_user_to_admin(
     user_id: str,
-    current_admin: UserModel = Depends(require_admin),
+    current_superadmin: UserModel = Depends(require_superadmin),
 ):
     """
-    Admin-only: Delete a user record.
-    Guards:
-      - Self-delete protection: Administrator cannot delete their own account.
-      - Last admin protection: Cannot delete the last administrator.
+    SUPERADMIN-only: Promote a USER account to ADMIN.
+    - Validates target existence and current role (must be USER).
+    - Revokes active UserSessions for the target user so stale JWT role claims cannot persist.
+    - Persists role change and audit log transactionally.
     """
     target_user = await UserModel.get_or_none(id=user_id)
     if not target_user:
+        await record_admin_audit_event(
+            actor=current_superadmin,
+            operation=AdminPermission.USER_ROLE_PROMOTE.value,
+            target_type="USER",
+            target_id=user_id,
+            outcome="FAILURE",
+            reason="Target user not found",
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"User with ID '{user_id}' not found.",
         )
 
-    # Self-delete protection
-    if str(target_user.id) == str(current_admin.id):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Administrators cannot delete their own account.",
+    try:
+        authorize_admin_action(
+            current_superadmin,
+            AdminPermission.USER_ROLE_PROMOTE,
+            target_user=target_user,
+        )
+    except HTTPException as exc:
+        await record_admin_audit_event(
+            actor=current_superadmin,
+            operation=AdminPermission.USER_ROLE_PROMOTE.value,
+            target_type="USER",
+            target_id=str(target_user.id),
+            target_email=target_user.email,
+            outcome="FAILURE",
+            reason=str(exc.detail),
+        )
+        raise
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    previous_role = target_user.role
+
+    async with in_transaction() as conn:
+        target_user.role = UserRole.ADMIN.value
+        await target_user.save(using_db=conn, update_fields=["role", "updated_at"])
+
+        revoked_count = await UserSessionModel.filter(
+            user_id=target_user.id,
+            is_active=True,
+        ).using_db(conn).update(is_active=False, logout_at=now)
+
+        await record_admin_audit_event(
+            actor=current_superadmin,
+            operation=AdminPermission.USER_ROLE_PROMOTE.value,
+            target_type="USER",
+            target_id=str(target_user.id),
+            target_email=target_user.email,
+            outcome="SUCCESS",
+            details={
+                "previous_role": previous_role,
+                "new_role": UserRole.ADMIN.value,
+                "revoked_sessions_count": revoked_count,
+            },
+            using_db=conn,
         )
 
-    # Last admin protection
-    if target_user.role == "ADMIN":
-        total_admin_count = await UserModel.filter(role="ADMIN").count()
-        if total_admin_count <= 1:
+    logger.info(
+        f"[Auth] SUPERADMIN {current_superadmin.email} promoted user {target_user.email} "
+        f"from {previous_role} to ADMIN (revoked {revoked_count} active sessions)"
+    )
+
+    return {
+        "message": f"User '{target_user.email}' promoted to ADMIN.",
+        "revoked_sessions_count": revoked_count,
+        "user": {
+            "id": str(target_user.id),
+            "email": target_user.email,
+            "name": target_user.name,
+            "role": target_user.role,
+            "is_active": target_user.is_active,
+            "last_login_at": target_user.last_login_at.isoformat() if target_user.last_login_at else None,
+            "last_activity_at": target_user.last_activity_at.isoformat() if target_user.last_activity_at else None,
+            "created_at": target_user.created_at.isoformat() if target_user.created_at else None,
+            "updated_at": target_user.updated_at.isoformat() if target_user.updated_at else None,
+        },
+    }
+
+
+@router.delete("/{user_id}")
+async def delete_user(
+    user_id: str,
+    request: Request,
+    current_admin: UserModel = Depends(require_admin),
+):
+    """
+    Role-guarded account deletion:
+      - SUPERADMIN can delete USER and ADMIN accounts.
+      - ADMIN can delete USER accounts only.
+      - SUPERADMIN accounts can never be deleted.
+      - Users cannot delete their own account.
+      - Preserves historical interview sessions/reports; safely cleans up user sessions,
+        external identities, and participant memberships in a transaction.
+    """
+    target_user = await UserModel.get_or_none(id=user_id)
+    if not target_user:
+        await record_admin_audit_event(
+            actor=current_admin,
+            operation=AdminPermission.USER_ACCOUNT_DELETE.value,
+            target_type="USER",
+            target_id=user_id,
+            outcome="FAILURE",
+            reason="Target user not found",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"User with ID '{user_id}' not found.",
+        )
+
+    target_role = normalize_role(target_user.role)
+    audit_op = (
+        AdminPermission.ADMIN_ACCOUNT_DELETE.value
+        if target_role == UserRole.ADMIN.value
+        else AdminPermission.USER_ACCOUNT_DELETE.value
+    )
+    required_perm = (
+        AdminPermission.ADMIN_ACCOUNT_DELETE
+        if target_role == UserRole.ADMIN.value
+        else AdminPermission.USER_ACCOUNT_DELETE
+    )
+
+    try:
+        authorize_admin_action(current_admin, required_perm, target_user=target_user)
+    except HTTPException as exc:
+        await record_admin_audit_event(
+            actor=current_admin,
+            operation=audit_op,
+            target_type="USER",
+            target_id=str(target_user.id),
+            target_email=target_user.email,
+            outcome="FAILURE",
+            reason=str(exc.detail),
+            details={"target_role": target_role},
+        )
+        raise
+
+    # Prevent deleting a user who currently has an active live interview
+    app_state = getattr(request.app, "state", None)
+    active_copilot_sessions = getattr(app_state, "copilot_sessions", {}) if app_state else {}
+    for sid, sess in (active_copilot_sessions or {}).items():
+        if not isinstance(sess, dict):
+            continue
+        is_live = not sess.get("service_off", False) and sess.get("session_state") not in (
+            "DISCONNECT_REQUESTED",
+            "FINALIZING",
+            "GENERATING_REPORT",
+            "REPORT_READY",
+            "SERVICE_DISCONNECTED",
+        )
+        if not is_live:
+            continue
+        sess_uid = str(sess.get("user_id") or "")
+        sess_org = str(sess.get("organizer_email") or "").strip().lower()
+        if sess_uid == str(target_user.id) or (target_user.email and sess_org == target_user.email.strip().lower()):
+            await record_admin_audit_event(
+                actor=current_admin,
+                operation=audit_op,
+                target_type="USER",
+                target_id=str(target_user.id),
+                target_email=target_user.email,
+                outcome="FAILURE",
+                reason="User has an active live interview",
+                details={"active_session_id": str(sid), "target_role": target_role},
+            )
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot delete the last administrator.",
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete user while they have an active live interview. Disconnect the live interview first.",
             )
 
     deleted_email = target_user.email
-    await target_user.delete()
-    logger.info(f"[Auth] Admin {current_admin.email} deleted user {deleted_email}")
+    deleted_id = str(target_user.id)
+
+    async with in_transaction() as conn:
+        await UserSessionModel.filter(user_id=target_user.id).using_db(conn).delete()
+        await UserExternalIdentityModel.filter(user_id=target_user.id).using_db(conn).delete()
+
+        try:
+            from services.copilot.src.models.copilot import InterviewParticipantModel
+            await InterviewParticipantModel.filter(user_id=target_user.id).using_db(conn).delete()
+            await InterviewParticipantModel.filter(invited_by=target_user.id).using_db(conn).update(invited_by=None)
+        except Exception as part_err:
+            logger.debug(f"[Auth] Participant cleanup notice during user deletion ({deleted_id}): {part_err}")
+
+        await target_user.delete(using_db=conn)
+
+        await record_admin_audit_event(
+            actor=current_admin,
+            operation=audit_op,
+            target_type="USER",
+            target_id=deleted_id,
+            target_email=deleted_email,
+            outcome="SUCCESS",
+            details={"deleted_role": target_role},
+            using_db=conn,
+        )
+
+    logger.info(f"[Auth] {current_admin.role} {current_admin.email} deleted {target_role} user {deleted_email}")
 
     return {"message": "User deleted successfully", "id": user_id, "email": deleted_email}

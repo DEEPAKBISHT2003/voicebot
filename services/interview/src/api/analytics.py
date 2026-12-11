@@ -8,6 +8,7 @@ from tortoise import Tortoise
 
 from services.auth.src.models.user import UserModel
 from services.auth.src.deps import get_current_user
+from services.auth.src.roles import is_admin_role
 
 router = APIRouter()
 
@@ -220,7 +221,7 @@ async def get_interview_summary(
       - Regular users (role='USER') can ONLY query their own interview analytics.
       - Administrators (role='ADMIN') can query for themselves, other admins, regular users, or 'all'.
     """
-    is_admin = (current_user.role == "ADMIN")
+    is_admin = is_admin_role(current_user.role)
     current_uid_str = str(current_user.id)
     current_email = current_user.email
 

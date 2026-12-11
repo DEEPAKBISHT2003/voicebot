@@ -691,7 +691,8 @@ async def list_interviews(
         page_size = limit if ("limit" in request.query_params or is_paginated) else 100
         actual_offset = (target_page - 1) * page_size if is_paginated else (offset if offset is not None else 0)
 
-        is_admin = (getattr(current_user, "role", "") == "ADMIN")
+        from services.auth.src.roles import is_admin_role
+        is_admin = is_admin_role(getattr(current_user, "role", ""))
         user_id_str = str(current_user.id) if current_user and hasattr(current_user, "id") else None
         user_email = getattr(current_user, "email", None)
 
@@ -1190,7 +1191,8 @@ async def get_interview(
     active_sessions=Depends(get_active_sessions),
     current_user=Depends(get_current_user),
 ):
-    is_admin = (getattr(current_user, "role", "") == "ADMIN")
+    from services.auth.src.roles import is_admin_role
+    is_admin = is_admin_role(getattr(current_user, "role", ""))
     user_id_str = str(current_user.id) if current_user else None
     user_email = current_user.email if current_user else None
 

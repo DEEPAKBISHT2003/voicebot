@@ -4,12 +4,14 @@ export interface UserActivityItem {
   user_id: string;
   name: string;
   email: string;
-  role: 'ADMIN' | 'USER' | string;
+  role: 'SUPERADMIN' | 'ADMIN' | 'USER' | string;
   is_online: boolean;
   last_login_at: string | null;
   last_activity_at: string | null;
   active_session_count: number;
   created_at: string | null;
+  active_live_session_id?: string | null;
+  active_live_session_candidate?: string | null;
 }
 
 export interface ActivitySummary {
@@ -77,5 +79,26 @@ export const fetchUserSessions = async (
   userId: string
 ): Promise<UserDetailWithSessionsResponse> => {
   const response = await api.get(`/admin/users/${userId}/sessions`);
+  return response.data;
+};
+
+export const deleteUserAccount = async (
+  userId: string
+): Promise<{ message: string; id: string; email: string }> => {
+  const response = await api.delete(`/users/${userId}`);
+  return response.data;
+};
+
+export const promoteUserToAdmin = async (
+  userId: string
+): Promise<{ message: string; revoked_sessions_count: number; user: { id: string; email: string; role: string } }> => {
+  const response = await api.post(`/users/${userId}/promote`);
+  return response.data;
+};
+
+export const adminDisconnectLiveInterview = async (
+  sessionId: string
+): Promise<{ status: string; session_id: string; message: string; disconnected_by: string }> => {
+  const response = await api.post(`/copilot/${sessionId}/admin-disconnect`);
   return response.data;
 };

@@ -1,15 +1,77 @@
 /**
- * Centralized Date & Time formatting utilities for IST (Asia/Kolkata, UTC+05:30).
+ * Centralized Date & Time resolution and formatting utilities.
  *
- * Requirements:
- * 1. Canonical display timezone: 'Asia/Kolkata' (en-IN).
- * 2. Parses ISO strings, Date objects, and epoch timestamps reliably.
- * 3. Preserves underlying instants; safely treats naive ISO timestamps from the
- *    backend as UTC if they lack an explicit offset/Z (Tortoise/Postgres convention).
- * 4. Provides split date/time formatting for tabular directory views.
+ * Architecture:
+ * 1. Database & backend timestamps are stored in UTC (ISO 8601).
+ * 2. Timezone resolution priority:
+ *      a) Explicit timezone override / user preference (if valid IANA identifier)
+ *      b) Browser-detected timezone via Intl.DateTimeFormat().resolvedOptions().timeZone
+ *      c) 'UTC' fallback
+ * 3. Naive historical ISO timestamps without offset/Z are normalized as UTC
+ *    in accordance with backend database provenance.
+ * 4. DST transitions are handled automatically via IANA rules in Intl.DateTimeFormat.
  */
 
 export const IST_TIMEZONE = 'Asia/Kolkata';
+export const FALLBACK_TIMEZONE = 'UTC';
+export const USER_TIMEZONE_STORAGE_KEY = 'voicebot_timezone';
+
+/**
+ * Validates whether a given string is a valid IANA timezone identifier.
+ */
+export const isValidTimezone = (tz: string | null | undefined): tz is string => {
+  if (!tz || typeof tz !== 'string') return false;
+  const trimmed = tz.trim();
+  if (!trimmed) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Reads an explicit user timezone preference from localStorage if configured and valid.
+ */
+export const getStoredUserTimezonePreference = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const stored = window.localStorage?.getItem(USER_TIMEZONE_STORAGE_KEY);
+    return isValidTimezone(stored) ? stored.trim() : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Resolves the effective display IANA timezone:
+ * 1. Explicit preferredTimezone argument (if valid)
+ * 2. Stored user timezone preference (if valid)
+ * 3. Browser-detected timezone via Intl.DateTimeFormat().resolvedOptions().timeZone
+ * 4. 'UTC' fallback
+ */
+export const getUserTimezone = (preferredTimezone?: string | null): string => {
+  if (isValidTimezone(preferredTimezone)) {
+    return preferredTimezone.trim();
+  }
+
+  const storedPref = getStoredUserTimezonePreference();
+  if (storedPref) {
+    return storedPref;
+  }
+
+  try {
+    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (isValidTimezone(detected)) {
+      return detected.trim();
+    }
+  } catch {
+    // Ignore Intl errors and fall back to UTC
+  }
+
+  return FALLBACK_TIMEZONE;
+};
 
 /**
  * Safely parses any date-like input into a valid Date object.
@@ -47,19 +109,21 @@ export const parseTimestamp = (value: string | number | Date | null | undefined)
 };
 
 /**
- * Formats a timestamp into full IST representation:
+ * Formats a timestamp into full date + time representation in the resolved timezone:
  * e.g., "21 Oct 2026, 03:30 pm"
  */
-export const formatDateTimeIST = (
+export const formatDateTime = (
   value: string | number | Date | null | undefined,
+  timezone?: string | null,
   fallback = '—'
 ): string => {
   const d = parseTimestamp(value);
   if (!d) return fallback;
 
+  const tz = getUserTimezone(timezone);
   try {
     return new Intl.DateTimeFormat('en-IN', {
-      timeZone: IST_TIMEZONE,
+      timeZone: tz,
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -73,19 +137,21 @@ export const formatDateTimeIST = (
 };
 
 /**
- * Formats a timestamp into date-only IST representation:
+ * Formats a timestamp into date-only representation in the resolved timezone:
  * e.g., "21 Oct 2026"
  */
-export const formatDateIST = (
+export const formatDate = (
   value: string | number | Date | null | undefined,
+  timezone?: string | null,
   fallback = 'Date unknown'
 ): string => {
   const d = parseTimestamp(value);
   if (!d) return fallback;
 
+  const tz = getUserTimezone(timezone);
   try {
     return new Intl.DateTimeFormat('en-IN', {
-      timeZone: IST_TIMEZONE,
+      timeZone: tz,
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -96,21 +162,25 @@ export const formatDateIST = (
 };
 
 /**
- * Formats a timestamp into time-only IST representation:
- * e.g., "03:30 pm"
+ * Formats a timestamp into time-only representation in the resolved timezone:
+ * e.g., "03:30 pm" or "03:30:45 pm" when includeSeconds=true
  */
-export const formatTimeIST = (
+export const formatTime = (
   value: string | number | Date | null | undefined,
-  fallback = ''
+  timezone?: string | null,
+  fallback = '',
+  includeSeconds = false
 ): string => {
   const d = parseTimestamp(value);
   if (!d) return fallback;
 
+  const tz = getUserTimezone(timezone);
   try {
     return new Intl.DateTimeFormat('en-IN', {
-      timeZone: IST_TIMEZONE,
+      timeZone: tz,
       hour: '2-digit',
       minute: '2-digit',
+      ...(includeSeconds ? { second: '2-digit' } : {}),
       hour12: true,
     }).format(d);
   } catch {
@@ -119,22 +189,58 @@ export const formatTimeIST = (
 };
 
 /**
- * Formats a timestamp into split date and time parts for directory table rendering.
+ * Formats a timestamp into split date and time parts for tabular directory views.
  * e.g., { date: "21 Oct 2026", time: "03:30 pm" }
  */
-export const formatDateTimePartsIST = (
-  value: string | number | Date | null | undefined
+export const formatDateTimeParts = (
+  value: string | number | Date | null | undefined,
+  timezone?: string | null
 ): { date: string; time: string } => {
   const d = parseTimestamp(value);
   if (!d) {
     return { date: 'Date unknown', time: '' };
   }
 
-  try {
-    const dateStr = formatDateIST(d);
-    const timeStr = formatTimeIST(d);
-    return { date: dateStr, time: timeStr };
-  } catch {
-    return { date: 'Date unknown', time: '' };
-  }
+  return {
+    date: formatDate(d, timezone, 'Date unknown'),
+    time: formatTime(d, timezone, ''),
+  };
 };
+
+/**
+ * Formats a half-open [startIso, endIso) date range label in the resolved timezone.
+ * Adjusts end boundary backward by 1 second to display the inclusive last day.
+ */
+export const formatDateRangeLabel = (
+  startIso?: string | null,
+  endIso?: string | null,
+  timezone?: string | null
+): string => {
+  const s = parseTimestamp(startIso);
+  const e = parseTimestamp(endIso);
+  if (!s || !e) return '';
+
+  const tz = getUserTimezone(timezone);
+  const adjustedEnd = new Date(e.getTime() - 1000);
+  return `${formatDate(s, tz, '')} – ${formatDate(adjustedEnd, tz, '')}`;
+};
+
+// Backward-compatible explicit IST helpers
+export const formatDateTimeIST = (
+  value: string | number | Date | null | undefined,
+  fallback = '—'
+): string => formatDateTime(value, IST_TIMEZONE, fallback);
+
+export const formatDateIST = (
+  value: string | number | Date | null | undefined,
+  fallback = 'Date unknown'
+): string => formatDate(value, IST_TIMEZONE, fallback);
+
+export const formatTimeIST = (
+  value: string | number | Date | null | undefined,
+  fallback = ''
+): string => formatTime(value, IST_TIMEZONE, fallback);
+
+export const formatDateTimePartsIST = (
+  value: string | number | Date | null | undefined
+): { date: string; time: string } => formatDateTimeParts(value, IST_TIMEZONE);

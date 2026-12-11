@@ -60,7 +60,7 @@ export interface TechnicalCodingConfig {
 }
 
 export interface StartCopilotRequest {
-  jd: string;
+  jd?: string;
   resume: string;
   custom_prompt?: string;
   session_id?: string;

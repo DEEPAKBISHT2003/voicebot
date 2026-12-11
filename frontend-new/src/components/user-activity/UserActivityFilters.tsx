@@ -77,6 +77,7 @@ export const UserActivityFilters: React.FC<UserActivityFiltersProps> = ({
           className="h-9 px-2.5 py-1 text-xs border border-border-gray rounded-lg bg-white text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
         >
           <option value="">All Roles</option>
+          <option value="SUPERADMIN">Superadmin</option>
           <option value="ADMIN">Admin</option>
           <option value="USER">User</option>
         </select>

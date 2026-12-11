@@ -2,11 +2,12 @@ import math
 import datetime
 from collections import Counter
 from typing import Optional, Literal
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from tortoise.expressions import Q
 
 from services.auth.src.models.user import UserModel, UserSessionModel
 from services.auth.src.deps import require_admin
+from services.auth.src.roles import is_superadmin_role
 from services.auth.src.schemas import (
     UserActivityResponse,
     UserDetailWithSessionsResponse,
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/api/admin/users", tags=["Admin User Activity"])
 
 @router.get("/activity", response_model=UserActivityResponse)
 async def get_users_activity(
+    request: Request,
     status: Optional[Literal["online", "offline"]] = None,
     role: Optional[str] = None,
     search: Optional[str] = None,
@@ -95,6 +97,34 @@ async def get_users_activity(
         ).values("user_id")
         session_counts = Counter(str(r["user_id"]) for r in active_session_rows)
 
+    # 7. Map active live copilot sessions per user (for SUPERADMIN administrative disconnect)
+    live_sessions_by_uid = {}
+    live_sessions_by_email = {}
+    if is_superadmin_role(current_admin.role):
+        app_state = getattr(request.app, "state", None)
+        copilot_sessions = getattr(app_state, "copilot_sessions", None) if app_state else None
+        if isinstance(copilot_sessions, dict):
+            for sid, sess in copilot_sessions.items():
+                if not isinstance(sess, dict):
+                    continue
+                is_live = not sess.get("service_off", False) and sess.get("session_state") not in (
+                    "DISCONNECT_REQUESTED",
+                    "FINALIZING",
+                    "GENERATING_REPORT",
+                    "REPORT_READY",
+                    "SERVICE_DISCONNECTED",
+                )
+                if not is_live:
+                    continue
+                info = {
+                    "session_id": str(sid),
+                    "candidate_name": sess.get("candidate_name") or None,
+                }
+                if sess.get("user_id"):
+                    live_sessions_by_uid[str(sess.get("user_id"))] = info
+                if sess.get("organizer_email"):
+                    live_sessions_by_email[str(sess.get("organizer_email")).strip().lower()] = info
+
     items = []
     for u in users:
         is_online = bool(
@@ -103,6 +133,9 @@ async def get_users_activity(
             and (now - u.last_activity_at).total_seconds() <= USER_ONLINE_THRESHOLD_SECONDS
         )
         display_name = u.name or (u.email.split("@")[0].capitalize() if u.email else "User")
+        live_info = live_sessions_by_uid.get(str(u.id)) or (
+            live_sessions_by_email.get(u.email.strip().lower()) if u.email else None
+        )
         items.append({
             "user_id": str(u.id),
             "name": display_name,
@@ -113,6 +146,8 @@ async def get_users_activity(
             "last_activity_at": u.last_activity_at.isoformat() if u.last_activity_at else None,
             "active_session_count": session_counts.get(str(u.id), 0),
             "created_at": u.created_at.isoformat() if u.created_at else None,
+            "active_live_session_id": live_info["session_id"] if live_info else None,
+            "active_live_session_candidate": live_info["candidate_name"] if live_info else None,
         })
 
     return {

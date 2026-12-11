@@ -36,8 +36,18 @@ const schema = zod.object({
     .min(1, 'Candidate name is required.')
     .refine((name) => name.trim().length > 0, 'Candidate name cannot be empty.'),
   interviewer: zod.string().optional(),
-  jd: zod.string().min(10, 'Job description must be at least 10 characters.'),
-  resume: zod.string().min(10, 'Resume text is required (upload a file or paste text below).'),
+  jd: zod
+    .string()
+    .refine(
+      (val) => val.trim().length >= 10,
+      'Job description must be at least 10 characters.'
+    ),
+  resume: zod
+    .string()
+    .refine(
+      (val) => val.trim().length >= 10,
+      'Resume text must be at least 10 characters (upload a file or paste text below).'
+    ),
   custom_prompt: zod.string().optional(),
   technical_coding_enabled: zod.boolean().optional(),
 });
@@ -70,11 +80,15 @@ export const MeetingObserver: React.FC = () => {
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isParsing, setIsParsing] = useState(false);
+  const [isParsingJd, setIsParsingJd] = useState(false);
+  const [isParsingResume, setIsParsingResume] = useState(false);
   const [showAdvancedPrompt] = useState(false);
 
   // File upload state
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [uploadedJdFile, setUploadedJdFile] = useState<File | null>(null);
+  const [uploadedResumeFile, setUploadedResumeFile] = useState<File | null>(null);
+
+  const isParsingAny = isParsingJd || isParsingResume;
 
   const {
     register,
@@ -136,29 +150,56 @@ export const MeetingObserver: React.FC = () => {
     checkActiveSession();
   }, [checkActiveSession]);
 
-  const handleFileUpload = async (file: File) => {
-    setUploadedFile(file);
+  const handleDocumentUpload = async (
+    file: File,
+    field: 'jd' | 'resume',
+    setFile: React.Dispatch<React.SetStateAction<File | null>>,
+    setParsing: React.Dispatch<React.SetStateAction<boolean>>,
+    emptyErrorMessage: string,
+    failErrorMessage: string
+  ) => {
+    setFile(file);
     setErrorMsg(null);
-    setIsParsing(true);
+    setParsing(true);
 
     try {
       const extractedText = await parseResumeFile(file);
       if (!extractedText || extractedText.trim().length === 0) {
-        setErrorMsg('Zero text detected in this file. Please manually paste or type candidate resume details below.');
+        setErrorMsg(emptyErrorMessage);
       } else {
-        setValue('resume', extractedText, { shouldValidate: true });
+        setValue(field, extractedText, { shouldValidate: true });
       }
     } catch (err: any) {
-      console.error('Failed to parse resume file:', err);
+      console.error(`Failed to parse ${field} file:`, err);
       setErrorMsg(
         err.response?.data?.detail ||
         err.message ||
-        'Failed to automatically parse the file. Please manually paste or type candidate resume details below.'
+        failErrorMessage
       );
     } finally {
-      setIsParsing(false);
+      setParsing(false);
     }
   };
+
+  const handleJdFileUpload = (file: File) =>
+    handleDocumentUpload(
+      file,
+      'jd',
+      setUploadedJdFile,
+      setIsParsingJd,
+      'No text detected in this job description file. Please paste or type the job description below, or launch without one.',
+      'Failed to automatically parse the job description file. Please paste or type the job description below, or launch without one.'
+    );
+
+  const handleResumeFileUpload = (file: File) =>
+    handleDocumentUpload(
+      file,
+      'resume',
+      setUploadedResumeFile,
+      setIsParsingResume,
+      'Zero text detected in this file. Please manually paste or type candidate resume details below.',
+      'Failed to automatically parse the file. Please manually paste or type candidate resume details below.'
+    );
 
   const onSubmit = async (data: FormData) => {
     // Enforce single active session concurrency policy
@@ -175,7 +216,7 @@ export const MeetingObserver: React.FC = () => {
     try {
       // 1. Initialize Copilot session
       const startPayload: any = {
-        jd: data.jd,
+        jd: data.jd?.trim() || '',
         resume: data.resume || '',
         custom_prompt: data.custom_prompt || DEFAULT_COPILOT_PROMPT,
         interviewer: data.interviewer?.trim() || undefined,
@@ -244,11 +285,11 @@ export const MeetingObserver: React.FC = () => {
 
   // State C: Setup form
   return (
-    <div className="space-y-6 max-w-4xl">
+    <div className="w-full max-w-none space-y-6">
       <div>
         <h1 className="text-xl font-bold text-primary flex items-center gap-2.5">
           <Video className="h-6 w-6 text-primary shrink-0" />
-          Appz Meeting Observer
+          Appz Observer
         </h1>
         <p className="text-sm text-muted-gray mt-1">
           Deploy a silent AI observer bot to your Microsoft Teams meeting to capture real-time captions, analyze candidate responses, and provide live interview guidance.
@@ -287,7 +328,15 @@ export const MeetingObserver: React.FC = () => {
       )}
 
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+        {/* Section A: Interview Details */}
         <Card className="space-y-6">
+          <div className="border-b border-border-gray pb-3">
+            <h2 className="text-base font-bold text-primary">Interview Details</h2>
+            <p className="text-xs text-muted-gray mt-0.5">
+              Meeting connection details, interviewer name, and job description.
+            </p>
+          </div>
+
           {/* Microsoft Teams Meeting Link */}
           <div className="space-y-1.5">
             <Input
@@ -303,66 +352,90 @@ export const MeetingObserver: React.FC = () => {
             </p>
           </div>
 
-          {/* Candidate Name & Interviewer Name (2-column layout) */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Input
-                label="Candidate Name"
-                id="candidate_name"
-                required
-                placeholder="e.g. Alex Johnson"
-                error={errors.candidate_name?.message}
-                {...register('candidate_name')}
-              />
-              <p className="text-xs text-muted-gray">
-                Candidate's name for report dossiers and targeted verification questions.
-              </p>
-            </div>
-
-            <div className="space-y-1.5">
-              <Input
-                label="Interviewer Name (Optional)"
-                id="interviewer"
-                placeholder="e.g. Sarah Connor"
-                error={errors.interviewer?.message}
-                {...register('interviewer')}
-              />
-              <p className="text-xs text-muted-gray">
-                Distinguishes interviewers from candidates during dynamic speaker tracking.
-              </p>
-            </div>
+          {/* Interviewer Name (Optional) */}
+          <div className="space-y-1.5">
+            <Input
+              label="Interviewer Name (Optional)"
+              id="interviewer"
+              placeholder="e.g. Sarah Connor"
+              error={errors.interviewer?.message}
+              {...register('interviewer')}
+            />
+            <p className="text-xs text-muted-gray">
+              Distinguishes interviewers from candidates during dynamic speaker tracking.
+            </p>
           </div>
 
-          {/* Job Description (JD) */}
-          <TextArea
-            label="Job Description (JD)"
-            id="jd"
-            required
-            rows={6}
-            placeholder="Paste the target job description or role requirements here..."
-            error={errors.jd?.message}
-            {...register('jd')}
-          />
+          {/* Job Description (JD) & Optional JD Document Upload */}
+          <div className="space-y-4">
+            <ResumeUpload
+              label="Job Description (Optional)"
+              helperText="Optional — upload PDF, DOCX, or TXT to auto-fill Job Description (up to 10MB)"
+              parsingText="Parsing job description file..."
+              uploadedFile={uploadedJdFile}
+              isParsing={isParsingJd}
+              onFileSelect={handleJdFileUpload}
+              disabled={isSubmitting}
+            />
 
-          {/* Resume Upload Box */}
-          <ResumeUpload
-            required
-            uploadedFile={uploadedFile}
-            isParsing={isParsing}
-            onFileSelect={handleFileUpload}
-            disabled={isSubmitting}
-          />
+            <TextArea
+              label="Job Description Content (JD)"
+              id="jd"
+              required
+              rows={6}
+              placeholder="Paste the target job description or role requirements here, or upload a file above..."
+              error={errors.jd?.message}
+              {...register('jd')}
+            />
+          </div>
+        </Card>
 
-          {/* Parsed Resume Content */}
-          <TextArea
-            label="Candidate Resume Content"
-            id="resume"
-            required
-            rows={6}
-            placeholder="Paste raw resume text here, or upload a PDF/TXT file above..."
-            error={errors.resume?.message}
-            {...register('resume')}
-          />
+        {/* Section B: Candidate Information */}
+        <Card className="space-y-6">
+          <div className="border-b border-border-gray pb-3">
+            <h2 className="text-base font-bold text-primary">Candidate Information</h2>
+            <p className="text-xs text-muted-gray mt-0.5">
+              Provide the candidate&apos;s name and resume text manually or by uploading a document.
+            </p>
+          </div>
+
+          {/* Candidate Name */}
+          <div className="space-y-1.5">
+            <Input
+              label="Candidate Name"
+              id="candidate_name"
+              required
+              placeholder="e.g. Alex Johnson"
+              error={errors.candidate_name?.message}
+              {...register('candidate_name')}
+            />
+            <p className="text-xs text-muted-gray">
+              Candidate&apos;s name for report dossiers and targeted verification questions.
+            </p>
+          </div>
+
+          {/* Resume Upload Box & Parsed Resume Content */}
+          <div className="space-y-4">
+            <ResumeUpload
+              label="Resume (Optional)"
+              helperText="Optional — upload PDF, DOCX, or TXT to auto-fill Candidate Resume Content (up to 10MB)"
+              parsingText="Parsing resume file..."
+              uploadedFile={uploadedResumeFile}
+              isParsing={isParsingResume}
+              onFileSelect={handleResumeFileUpload}
+              disabled={isSubmitting}
+            />
+
+            <TextArea
+              label="Resume Content"
+              id="resume"
+              required
+              rows={6}
+              placeholder="Paste raw resume text here, or upload a PDF, DOCX, or TXT file above..."
+              error={errors.resume?.message}
+              {...register('resume')}
+            />
+          </div>
 
           {/* Technical Coding Round Configuration Section */}
           <div className="border border-indigo-100 rounded-xl bg-indigo-50/30 p-4 space-y-4">
@@ -380,9 +453,6 @@ export const MeetingObserver: React.FC = () => {
                     >
                       Technical Coding Round
                     </label>
-                    <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
-                      Module
-                    </span>
                   </div>
                   <p className="text-xs text-muted-gray mt-0.5">
                     Enable a browser-based live coding round with automated test execution & AI evaluation.
@@ -407,7 +477,7 @@ export const MeetingObserver: React.FC = () => {
           </div>
 
           {/* Advanced Observer Directives Collapsible */}
-          <div className="border border-border-gray/60 rounded-lg p-4 bg-secondary/30">
+          <div>
             {/* <button
               type="button"
               onClick={() => setShowAdvancedPrompt((prev) => !prev)}
@@ -447,7 +517,7 @@ export const MeetingObserver: React.FC = () => {
             type="button"
             variant="outline"
             onClick={() => navigate('/')}
-            disabled={isSubmitting || isParsing}
+            disabled={isSubmitting || isParsingAny}
           >
             Cancel
           </Button>
@@ -455,7 +525,7 @@ export const MeetingObserver: React.FC = () => {
             type="submit"
             variant="primary"
             isLoading={isSubmitting}
-            disabled={isParsing || Boolean(isExplicitNew && activeSession?.has_active_session)}
+            disabled={isParsingAny || Boolean(isExplicitNew && activeSession?.has_active_session)}
           >
             <Video className="h-4 w-4 mr-2" />
             {isSubmitting ? 'Joining Meeting as Observer...' : 'Launch Meeting Observer'}

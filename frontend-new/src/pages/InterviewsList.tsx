@@ -26,7 +26,7 @@ import { Skeleton } from '../components/Loader';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { InterviewActivityAnalytics } from '../components/analytics/InterviewActivityAnalytics';
-import { formatDateTimeIST, formatDateTimePartsIST } from '../utils/dateTime';
+import { getUserTimezone, formatDateTime, formatDateTimeParts as formatDateTimePartsUtil } from '../utils/dateTime';
 
 
 /**
@@ -380,21 +380,15 @@ export const getInterviewerDisplayName = (session: InterviewSession): { name: st
 export const InterviewsList: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
+  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN';
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 20;
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedSession, setSelectedSession] = useState<InterviewSession | null>(null);
 
-  // App timezone for date boundaries
-  const appTimezone = useMemo(() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
-    } catch {
-      return 'Asia/Kolkata';
-    }
-  }, []);
+  // App timezone for date boundaries (user preference -> browser timezone -> UTC)
+  const appTimezone = useMemo(() => getUserTimezone(), []);
 
   // Filter state synchronized with InterviewActivityAnalytics
   const [filterState, setFilterState] = useState<{
@@ -521,11 +515,11 @@ export const InterviewsList: React.FC = () => {
   }, [totalPages, currentPage]);
 
   const formatDate = (isoString: string | null): string => {
-    return formatDateTimeIST(isoString, 'Date unknown');
+    return formatDateTime(isoString, appTimezone, 'Date unknown');
   };
 
   const formatDateTimeParts = (isoString: string | null): { date: string; time: string } => {
-    return formatDateTimePartsIST(isoString);
+    return formatDateTimePartsUtil(isoString, appTimezone);
   };
 
   return (
@@ -626,18 +620,19 @@ export const InterviewsList: React.FC = () => {
             </div>
           )}
           <div className={`border border-border-gray rounded-lg overflow-hidden bg-white ${isFetching && isPlaceholderData ? 'opacity-70 transition-opacity' : ''}`}>
-            <table className="w-full text-left border-collapse table-fixed">
-              <thead>
-                <tr className="border-b border-border-gray bg-secondary text-xs font-semibold text-primary">
-                  <th className="px-3 py-3 w-[16%] whitespace-nowrap">Candidate Name</th>
-                  <th className="px-2 py-3 w-[9%] whitespace-nowrap">Session ID</th>
-                  <th className="px-3 py-3 w-[14%] whitespace-nowrap">Interviewer</th>
-                  <th className="px-3 py-3 w-[16%] whitespace-nowrap">Organizer</th>
-                  <th className="px-3 py-3 w-[12%] whitespace-nowrap">Date & Time</th>
-                  <th className="px-2.5 py-3 w-[12%] whitespace-nowrap">Status</th>
-                  <th className="px-3 py-3 w-[21%] text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[980px] text-left border-collapse table-fixed">
+                <thead>
+                  <tr className="border-b border-border-gray bg-secondary text-xs font-semibold text-primary">
+                    <th className="px-3 py-3 w-[15%] whitespace-nowrap">Candidate Name</th>
+                    <th className="px-2 py-3 w-[9%] whitespace-nowrap">Session ID</th>
+                    <th className="px-3 py-3 w-[13%] whitespace-nowrap">Interviewer</th>
+                    <th className="px-3 py-3 w-[14%] whitespace-nowrap">Organizer</th>
+                    <th className="px-3 py-3 w-[11%] whitespace-nowrap">Date & Time</th>
+                    <th className="px-2.5 py-3 w-[16%] whitespace-nowrap">Status</th>
+                    <th className="px-3 py-3 w-[22%] text-right whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
               <tbody className="divide-y border-border-gray text-sm">
                 {sessions.map((session) => {
                   const interviewerInfo = getInterviewerDisplayName(session);
@@ -684,8 +679,8 @@ export const InterviewsList: React.FC = () => {
                           )}
                         </div>
                       </td>
-                      <td className="px-2.5 py-3 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
+                      <td className="px-2.5 py-3 overflow-hidden align-middle">
+                        <div className="flex flex-col items-start gap-1 min-w-0 max-w-full">
                           {session.is_ongoing ? (
                             <Badge variant="ongoing">ONGOING</Badge>
                           ) : session.transcript.length > 0 ? (
@@ -694,16 +689,24 @@ export const InterviewsList: React.FC = () => {
                             <Badge variant="warning">No Transcript</Badge>
                           )}
                           {(session.is_shared || session.access_role === 'CO_INTERVIEWER') && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                              Shared • Co-Interviewer
+                            <span
+                              className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap overflow-hidden"
+                              title="Shared • Co-Interviewer"
+                            >
+                              <span className="shrink-0">Shared</span>
+                              <span className="hidden xl:inline text-indigo-400 shrink-0" aria-hidden="true">•</span>
+                              <span className="hidden xl:inline font-medium truncate">Co-Interviewer</span>
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="px-3 py-3 text-right whitespace-nowrap">
+                      <td className="px-3 py-3 text-right whitespace-nowrap overflow-hidden">
                         {session.is_ongoing ? (
-                          <div className="flex items-center justify-end gap-1.5">
-                            <span className="inline-flex items-center text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-md select-none">
+                          <div className="flex items-center justify-end gap-1.5 min-w-0">
+                            <span
+                              className="inline-flex items-center text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-md select-none truncate"
+                              title="Live interview in progress"
+                            >
                               Live interview in progress
                             </span>
                             <Button
@@ -743,6 +746,7 @@ export const InterviewsList: React.FC = () => {
                 })}
               </tbody>
             </table>
+            </div>
           </div>
 
           {/* Pagination Controls */}
