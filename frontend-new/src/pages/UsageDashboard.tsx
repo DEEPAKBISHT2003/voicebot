@@ -35,6 +35,12 @@ import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Loader';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
+import {
+  getUserTimezone,
+  formatDateTime as formatDateTimeTz,
+  formatTime as formatTimeTz,
+  formatDateRangeLabel as formatDateRangeLabelTz,
+} from '../utils/dateTime';
 
 export type DatePreset =
   | 'today'
@@ -61,14 +67,8 @@ export const UsageDashboard: React.FC = () => {
   // Timezone Alignment State (Local vs UTC)
   const [useUtc, setUseUtc] = useState<boolean>(false);
 
-  // Client timezone
-  const clientTimezone = useMemo(() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    } catch {
-      return 'UTC';
-    }
-  }, []);
+  // Client timezone (resolved via user preference -> browser timezone -> UTC)
+  const clientTimezone = useMemo(() => getUserTimezone(), []);
 
   const activeTimezone = useMemo(() => (useUtc ? 'UTC' : clientTimezone), [useUtc, clientTimezone]);
 
@@ -225,31 +225,11 @@ export const UsageDashboard: React.FC = () => {
   };
 
   const formatDate = (isoString: string | null | undefined): string => {
-    if (!isoString) return '—';
-    try {
-      const date = new Date(isoString);
-      return date.toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return isoString;
-    }
+    return formatDateTimeTz(isoString, activeTimezone, '—');
   };
 
   const formatDateRangeLabel = (startIso?: string | null, endIso?: string | null): string => {
-    if (!startIso || !endIso) return '';
-    try {
-      const s = new Date(startIso);
-      const e = new Date(endIso);
-      // For display, adjust end boundary backward by 1 second to show the true inclusive last day
-      const adjustedEnd = new Date(e.getTime() - 1000);
-      return `${s.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} – ${adjustedEnd.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
-    } catch {
-      return '';
-    }
+    return formatDateRangeLabelTz(startIso, endIso, activeTimezone);
   };
 
   const formatStageName = (stage: string): string => {
@@ -780,7 +760,7 @@ export const UsageDashboard: React.FC = () => {
                       {sessionDetailData.calls.map((call: UsageCall, idx: number) => (
                         <tr key={call.id || idx} className="hover:bg-secondary/30">
                           <td className="p-2 text-muted-gray whitespace-nowrap">
-                            {call.created_at ? new Date(call.created_at).toLocaleTimeString() : '—'}
+                            {formatTimeTz(call.created_at, activeTimezone, '—', true)}
                           </td>
                           <td className="p-2 text-primary font-sans font-medium">
                             <div>{formatStageName(call.stage)}</div>

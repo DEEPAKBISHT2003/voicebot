@@ -15,7 +15,7 @@ import { Skeleton } from '../Loader';
 import { useAuth } from '../../context/AuthContext';
 import { fetchInterviewSummary, fetchEligibleUsers } from '../../api/analytics';
 import type { AnalyticsDatePreset, EligibleUserOption } from '../../types/analytics';
-import { formatDateIST } from '../../utils/dateTime';
+import { getUserTimezone, formatDate } from '../../utils/dateTime';
 
 export interface InterviewActivityAnalyticsProps {
   onFilterChange?: (filters: {
@@ -40,14 +40,8 @@ export const InterviewActivityAnalytics: React.FC<InterviewActivityAnalyticsProp
   // Admin Selected User (defaults to "all" for system-wide view, or can select self or others)
   const [selectedUserId, setSelectedUserId] = useState<string>('all');
 
-  // Resolved application timezone
-  const appTimezone = useMemo(() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
-    } catch {
-      return 'Asia/Kolkata';
-    }
-  }, []);
+  // Resolved application timezone (user preference -> browser timezone -> UTC)
+  const appTimezone = useMemo(() => getUserTimezone(), []);
 
   // Today ISO string for max-date validation
   const todayIso = useMemo(() => {
@@ -160,12 +154,12 @@ export const InterviewActivityAnalytics: React.FC<InterviewActivityAnalyticsProp
     }
     if (start_date && end_date) {
       if (start_date === end_date) {
-        return formatDateIST(start_date);
+        return formatDate(start_date, appTimezone);
       }
-      return `${formatDateIST(start_date)} – ${formatDateIST(end_date)}`;
+      return `${formatDate(start_date, appTimezone)} – ${formatDate(end_date, appTimezone)}`;
     }
     return '';
-  }, [summaryData]);
+  }, [summaryData, appTimezone]);
 
   // Selected user display label
   const selectedUserLabel = useMemo(() => {
@@ -411,7 +405,7 @@ export const InterviewActivityAnalytics: React.FC<InterviewActivityAnalyticsProp
                 {summaryData?.total_interviews ?? 0}
               </div>
               <p className="text-xs text-muted-gray mt-1">
-                Completed & conducted interviews
+                Completed interviews
                 {isAdmin && selectedUserLabel && selectedUserId !== 'all' ? ` for ${selectedUserLabel}` : ''}
               </p>
             </div>

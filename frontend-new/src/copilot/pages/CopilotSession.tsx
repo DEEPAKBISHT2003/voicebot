@@ -31,6 +31,7 @@ import { TechnicalCodingReportSection } from '../components/TechnicalCodingRepor
 import { serviceOffCopilot, getCopilotStatus, finalizeCopilotReport, downloadReportPdf, getCandidateLinkStatus, getCopilotWebSocketTicket } from '../../api/copilot';
 import type { CopilotFinalReport } from '../../types/copilot-report';
 import { useAuth } from '../../context/AuthContext';
+import { formatDateTime, formatTime } from '../../utils/dateTime';
 
 export const getSpeakerDisplayName = (
   rawSpeaker?: string,
@@ -1190,7 +1191,7 @@ export const CopilotSession: React.FC = () => {
                             </span>
                             {msg.timestamp && (
                               <span className="text-[10px] text-muted-gray font-mono">
-                                {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                {formatTime(msg.timestamp, undefined, '', true)}
                               </span>
                             )}
                           </div>
@@ -1334,7 +1335,7 @@ export const CopilotSession: React.FC = () => {
               <p className="text-xs text-muted-gray">
                 Authoritative evaluation compiled for hiring team review • Session: <span className="font-mono text-primary font-bold">{id}</span>
                 {finalReport?.evaluated_at && (
-                  <span className="ml-2 font-medium">• Finalized: {new Date(finalReport.evaluated_at).toLocaleString()}</span>
+                  <span className="ml-2 font-medium">• Finalized: {formatDateTime(finalReport.evaluated_at)}</span>
                 )}
               </p>
             </div>
@@ -1760,7 +1761,7 @@ export const CopilotSession: React.FC = () => {
                       <p className="text-xs leading-relaxed">{msg.text}</p>
                       <span className={`block text-[9px] mt-1.5 text-right ${isCandidate ? 'text-muted-gray' : 'text-primary-foreground/75'
                         }`}>
-                        {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                        {formatTime(msg.timestamp, undefined, '', true)}
                       </span>
                     </div>
                   </div>

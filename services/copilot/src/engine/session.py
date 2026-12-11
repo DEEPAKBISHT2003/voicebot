@@ -102,7 +102,7 @@ class CopilotSessionEngine:
                 "speaker": speaker,
                 "speaker_role": raw_role,
                 "text": msg.get("text", ""),
-                "timestamp": msg.get("timestamp") or datetime.datetime.now().isoformat(),
+                "timestamp": msg.get("timestamp") or datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "evaluation": msg.get("evaluation"),
                 "source": msg.get("source", "teams_native")
             })
@@ -657,7 +657,7 @@ class CopilotSessionEngine:
             if last_entry.get("speaker") == speaker:
                 # Merge into existing message bubble
                 last_entry["text"] = (last_entry.get("text", "") + " " + clean_text).strip()
-                last_entry["timestamp"] = datetime.datetime.now().isoformat()
+                last_entry["timestamp"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 last_entry["speaker_role"] = speaker_role
                 if "source" not in last_entry:
                     last_entry["source"] = source
@@ -720,7 +720,7 @@ class CopilotSessionEngine:
                     msg["text"] = clean_text
                 elif not msg.get("text", "").endswith(clean_text):
                     msg["text"] = f"{msg.get('text', '')} {clean_text}".strip()
-                msg["timestamp"] = datetime.datetime.now().isoformat()
+                msg["timestamp"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 msg["speaker_role"] = speaker_role
                 try:
                     await self.repo.save_session(self.session_id, {"transcript": self.transcript})
@@ -759,7 +759,7 @@ class CopilotSessionEngine:
             "speaker": speaker,
             "speaker_role": speaker_role,
             "text": clean_text,
-            "timestamp": datetime.datetime.now().isoformat(),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "source": source
         }
 
@@ -1243,7 +1243,7 @@ class CopilotSessionEngine:
                     "candidate_text": candidate_a,
                     "suggestions": suggestions,
                     "duration_seconds": round(duration, 2),
-                    "timestamp": datetime.datetime.now().isoformat()
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
                 }
                 self.dynamic_suggestions_history.append(record)
 
@@ -1507,7 +1507,7 @@ class CopilotSessionEngine:
 
         async with self._qa_checkpoint_lock:
             self.checkpoint_number += 1
-            self.last_checkpoint_at = datetime.datetime.now().isoformat()
+            self.last_checkpoint_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
             # 1. Optimization: Check whether meaningful new conversation has appeared
             current_transcript = list(self.transcript)
@@ -1575,7 +1575,7 @@ class CopilotSessionEngine:
                 "confidence": decision.get("confidence", 1.0),
                 "reason": decision.get("reason", ""),
                 "checkpoint_number": self.checkpoint_number,
-                "confirmed_at": datetime.datetime.now().isoformat()
+                "confirmed_at": datetime.datetime.now(datetime.timezone.utc).isoformat()
             }
             self.confirmed_qa_pairs.append(confirmed_qa_record)
 
@@ -1888,7 +1888,7 @@ Or when no complete Q/A exists:
                 "version": 1,
                 "is_asked": False,
                 "is_dismissed": False,
-                "timestamp": datetime.datetime.now().isoformat()
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
             })
         if not self.active_follow_up_items:
             self.active_follow_up_items = kickoff_items
@@ -1937,7 +1937,7 @@ Or when no complete Q/A exists:
                     existing_match["pair_id"] = pair_id
                 existing_match["is_asked"] = existing_match.get("is_asked", False)
                 existing_match["is_dismissed"] = existing_match.get("is_dismissed", False)
-                existing_match["updated_at"] = datetime.datetime.now().isoformat()
+                existing_match["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 matched_existing_ids.add(existing_match["id"])
                 updated_items.append(existing_match)
             else:
@@ -1952,7 +1952,7 @@ Or when no complete Q/A exists:
                     "is_asked": False,
                     "is_dismissed": False,
                     "sequence": task_seq,
-                    "timestamp": datetime.datetime.now().isoformat()
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
                 }
                 matched_existing_ids.add(item_id)
                 updated_items.append(new_item)
@@ -1963,7 +1963,7 @@ Or when no complete Q/A exists:
                 if not is_provisional and rem_item.get("status") == "provisional":
                     rem_item["status"] = "final"
                     rem_item["version"] = rem_item.get("version", 1) + 1
-                    rem_item["updated_at"] = datetime.datetime.now().isoformat()
+                    rem_item["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 updated_items.append(rem_item)
 
         kickoff_items = [it for it in other_items if it.get("origin") == "initial_precompiler"]
@@ -1976,7 +1976,7 @@ Or when no complete Q/A exists:
         for it in other_dynamic:
             if it.get("status") == "provisional":
                 it["status"] = "final"
-                it["updated_at"] = datetime.datetime.now().isoformat()
+                it["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
         # Limit other_dynamic so total active unpinned follow-ups do not exceed 6
         combined = kickoff_items + updated_items + other_dynamic
@@ -2230,7 +2230,7 @@ Or when no complete Q/A exists:
                     "candidate_text": candidate_a,
                     "suggestions": suggestions,
                     "duration_seconds": round(duration, 2),
-                    "timestamp": datetime.datetime.now().isoformat()
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
                 }
                 self.dynamic_suggestions_history.append(record)
 
@@ -2546,7 +2546,7 @@ Or when no complete Q/A exists:
                 unified_data=unified_result
             )
             comparison["pair_id"] = pair_id
-            comparison["timestamp"] = datetime.datetime.now().isoformat()
+            comparison["timestamp"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
             self.shadow_qa_comparisons.append(comparison)
 
             logger.info(
@@ -2710,7 +2710,7 @@ Or when no complete Q/A exists:
                 "candidate_text": confirmed_qa_record["answer"],
                 "suggestions": suggestions,
                 "duration_seconds": round(duration, 2),
-                "timestamp": datetime.datetime.now().isoformat()
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
             }
             self.dynamic_suggestions_history.append(record)
 
@@ -2748,7 +2748,7 @@ Or when no complete Q/A exists:
                     timeline = self.intelligence.setdefault("conversation_timeline", [])
                     timeline.append({
                         "topic": current_topic,
-                        "timestamp": datetime.datetime.now().isoformat()
+                        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
                     })
 
                 cov_count = len(self.intelligence.get("covered_skills", []))
@@ -3058,7 +3058,7 @@ Or when no complete Q/A exists:
             )
 
             # 7. Assemble Complete Final Report Contract
-            evaluated_at = datetime.datetime.now().isoformat()
+            evaluated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
             final_report_data = {
                 "session_id": str(self.session_id),
                 "evaluated_at": evaluated_at,

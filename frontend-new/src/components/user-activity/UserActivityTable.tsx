@@ -5,6 +5,7 @@ import { Skeleton } from '../Loader';
 import { EmptyState } from '../EmptyState';
 import type { UserActivityItem } from '../../api/activity';
 import { isAdminRole, isSuperAdminRole, normalizeRole } from '../../utils/roles';
+import { formatDate, formatDateTime, parseTimestamp } from '../../utils/dateTime';
 
 interface UserActivityTableProps {
   users: UserActivityItem[];
@@ -23,33 +24,26 @@ interface UserActivityTableProps {
 
 export const formatTimeAgo = (isoString: string | null): string => {
   if (!isoString) return 'Never';
-  try {
-    const date = new Date(isoString);
-    const now = new Date();
-    const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
+  const date = parseTimestamp(isoString);
+  if (!date) return 'Invalid date';
+  const now = new Date();
+  const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
 
-    if (diffSec < 0) return 'Just now';
-    if (diffSec < 60) return `${diffSec} sec ago`;
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin} min ago`;
-    const diffHours = Math.floor(diffMin / 60);
-    if (diffHours < 24) return `${diffHours} hr${diffHours > 1 ? 's' : ''} ago`;
-    const diffDays = Math.floor(diffHours / 24);
-    if (diffDays === 1) return 'Yesterday';
-    if (diffDays < 7) return `${diffDays} days ago`;
-    return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  } catch {
-    return 'Invalid date';
-  }
+  if (diffSec < 0) return 'Just now';
+  if (diffSec < 60) return `${diffSec} sec ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} min ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} hr${diffHours > 1 ? 's' : ''} ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 7) return `${diffDays} days ago`;
+  return formatDate(date);
 };
 
 export const formatAbsoluteTime = (isoString: string | null): string => {
   if (!isoString) return 'Never recorded';
-  try {
-    return new Date(isoString).toLocaleString();
-  } catch {
-    return isoString;
-  }
+  return formatDateTime(isoString, undefined, 'Never recorded');
 };
 
 export const UserActivityTable: React.FC<UserActivityTableProps> = ({

@@ -26,7 +26,7 @@ import { Skeleton } from '../components/Loader';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { InterviewActivityAnalytics } from '../components/analytics/InterviewActivityAnalytics';
-import { formatDateTimeIST, formatDateTimePartsIST } from '../utils/dateTime';
+import { getUserTimezone, formatDateTime, formatDateTimeParts as formatDateTimePartsUtil } from '../utils/dateTime';
 
 
 /**
@@ -387,14 +387,8 @@ export const InterviewsList: React.FC = () => {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedSession, setSelectedSession] = useState<InterviewSession | null>(null);
 
-  // App timezone for date boundaries
-  const appTimezone = useMemo(() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
-    } catch {
-      return 'Asia/Kolkata';
-    }
-  }, []);
+  // App timezone for date boundaries (user preference -> browser timezone -> UTC)
+  const appTimezone = useMemo(() => getUserTimezone(), []);
 
   // Filter state synchronized with InterviewActivityAnalytics
   const [filterState, setFilterState] = useState<{
@@ -521,11 +515,11 @@ export const InterviewsList: React.FC = () => {
   }, [totalPages, currentPage]);
 
   const formatDate = (isoString: string | null): string => {
-    return formatDateTimeIST(isoString, 'Date unknown');
+    return formatDateTime(isoString, appTimezone, 'Date unknown');
   };
 
   const formatDateTimeParts = (isoString: string | null): { date: string; time: string } => {
-    return formatDateTimePartsIST(isoString);
+    return formatDateTimePartsUtil(isoString, appTimezone);
   };
 
   return (
